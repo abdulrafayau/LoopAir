@@ -23,6 +23,20 @@ Created by **Abdul Rafay, Sinan M Shoaib and Abdul Sattar**.
 - **Society account**: dashboard with turnout chart and ratings; create, edit and cancel events; live check-in QR screen; member requests; notices.
 - **Admin (developer console)**: KPI dashboard, 7-day check-in chart, data-health gauge, society leaderboard, full create/edit/delete for users, societies, events, attendance records, lost & found and notices, an anomaly inbox, an audit log, and reset to demo data.
 
+## MC Lab UI elements
+
+Controls from the MC Lab handout, built in `lib/core/ui_kit.dart` and used across the app:
+
+- **Side drawer** (menu button on every home screen): navigation, campus pages, Playground and Web links.
+- **Top banner toast** that drops in from the top for every success or error message.
+- **Banner carousel** with page dots on the student home (live events, pinned notice, next event).
+- **Events**: segmented sort (Soonest / A–Z / Popular), a "Saved only" switch, **double-tap to save**, **long-press action sheet** (view, register, save, copy, delete), and a "Your registrations" bottom sheet with **swipe to cancel**.
+- **Notifications**: tap opens the related event, slip or society; **swipe left to delete** with a confirm dialog.
+- **Event form**: **live preview card**, capacity stepper, and a "Please fix the highlighted fields" banner.
+- **Slide to leave** on the active check-in card (horizontal drag).
+- **Playground**: Gestures & Animation lab (tap, double-tap, long-press, horizontal and vertical drag, AnimatedContainer/Opacity/Switcher, event log) and a **Headcount counter** with step 1/5/10 (also opened from the live check-in screen to compare the door count with app check-ins).
+- **WebView** for the university site, portal and LMS (opens in a new tab on the web build).
+
 ## Demo accounts
 
 | Role | Email | Password |

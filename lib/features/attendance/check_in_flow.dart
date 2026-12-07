@@ -23,15 +23,18 @@ Future<void> performCheckIn(BuildContext context, CampusEvent e, CheckMethod met
   await _showResult(nav.context, res, e, arriving: true);
 }
 
-Future<void> performCheckOut(BuildContext context, AttendanceRecord r) async {
+/// [confirmFirst] is false when the user already confirmed by sliding.
+Future<void> performCheckOut(BuildContext context, AttendanceRecord r, {bool confirmFirst = true}) async {
   final store = context.read<AppStore>();
   final e = store.eventById(r.eventId)!;
-  final ok = await confirm(context,
-      title: 'Leave ${e.title}?',
-      message: 'Your departure time and location will be stamped. You cannot check in again '
-          'to this event afterwards.',
-      confirmLabel: 'Leave now');
-  if (!ok || !context.mounted) return;
+  if (confirmFirst) {
+    final ok = await confirm(context,
+        title: 'Leave ${e.title}?',
+        message: 'Your departure time and location will be stamped. You cannot check in again '
+            'to this event afterwards.',
+        confirmLabel: 'Leave now');
+    if (!ok || !context.mounted) return;
+  }
   final nav = Navigator.of(context);
   _showStamping(context, 'Stamping your departure');
   final loc = await LocationService.capture();

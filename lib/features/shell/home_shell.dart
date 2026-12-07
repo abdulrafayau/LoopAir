@@ -18,6 +18,7 @@ import '../societies/societies_screen.dart';
 import '../society/members_screen.dart';
 import '../society/society_home.dart';
 import '../student/student_home.dart';
+import 'app_drawer.dart';
 
 /// Space screens leave at the bottom so content clears the floating nav.
 const kNavClearance = 112.0;
@@ -35,12 +36,16 @@ class HomeShell extends StatefulWidget {
   /// Lets nested screens switch tabs (e.g. "See all events").
   static void goTo(BuildContext context, int index) =>
       context.findAncestorStateOfType<_HomeShellState>()?._select(index);
+  /// Opens the side menu from any tab's top bar.
+  static void openDrawer(BuildContext context) =>
+      context.findAncestorStateOfType<_HomeShellState>()?._scaffold.currentState?.openDrawer();
   @override
   State<HomeShell> createState() => _HomeShellState();
 }
 
 class _HomeShellState extends State<HomeShell> {
   int _index = 0;
+  final _scaffold = GlobalKey<ScaffoldState>();
 
   void _select(int i) => setState(() => _index = i);
 
@@ -90,7 +95,13 @@ class _HomeShellState extends State<HomeShell> {
     final pendingReq = store.requests.where((r) => r.status == RequestStatus.pending).length;
 
     return Scaffold(
+      key: _scaffold,
       extendBody: true,
+      drawer: AppDrawer(
+        tabs: [for (final t in tabs) DrawerTab(t.activeIcon, t.label)],
+        selected: _index,
+        onSelectTab: _select,
+      ),
       body: IndexedStack(index: _index, children: [for (final t in tabs) t.page]),
       bottomNavigationBar: SafeArea(
         minimum: const EdgeInsets.fromLTRB(16, 0, 16, 14),

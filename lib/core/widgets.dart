@@ -7,6 +7,9 @@ import '../services/security.dart';
 import 'format.dart';
 import 'theme.dart';
 
+import 'ui_kit.dart';
+
+export 'ui_kit.dart';
 export 'widgets_extra.dart';
 
 // ---------------------------------------------------------------- tones
@@ -121,6 +124,8 @@ class AppCard extends StatelessWidget {
   final Widget child;
   final EdgeInsetsGeometry padding;
   final VoidCallback? onTap;
+  final VoidCallback? onLongPress;
+  final VoidCallback? onDoubleTap;
   final Color? color;
   final Color? borderColor;
   const AppCard(
@@ -128,6 +133,8 @@ class AppCard extends StatelessWidget {
       required this.child,
       this.padding = const EdgeInsets.all(AppSpace.lg),
       this.onTap,
+      this.onLongPress,
+      this.onDoubleTap,
       this.color,
       this.borderColor});
 
@@ -142,6 +149,8 @@ class AppCard extends StatelessWidget {
       clipBehavior: Clip.antiAlias,
       child: InkWell(
         onTap: onTap,
+        onLongPress: onLongPress,
+        onDoubleTap: onDoubleTap,
         child: Padding(padding: padding, child: child),
       ),
     );
@@ -373,8 +382,10 @@ class DateBlock extends StatelessWidget {
 class EventTile extends StatelessWidget {
   final CampusEvent event;
   final VoidCallback? onTap;
+  final VoidCallback? onLongPress;
+  final VoidCallback? onDoubleTap;
   final Widget? trailing;
-  const EventTile(this.event, {super.key, this.onTap, this.trailing});
+  const EventTile(this.event, {super.key, this.onTap, this.onLongPress, this.onDoubleTap, this.trailing});
 
   @override
   Widget build(BuildContext context) {
@@ -382,8 +393,11 @@ class EventTile extends StatelessWidget {
     final s = store.societyById(event.societyId);
     final now = DateTime.now();
     final live = event.isLive(now) && event.status == EventStatus.published;
+    final saved = store.isSaved(event);
     return AppCard(
       onTap: onTap,
+      onLongPress: onLongPress,
+      onDoubleTap: onDoubleTap,
       padding: const EdgeInsets.all(14),
       child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
         DateBlock(event.startAt, highlight: live),
@@ -412,6 +426,17 @@ class EventTile extends StatelessWidget {
               _Meta(Icons.place_outlined, event.venue),
             ]),
           ]),
+        ),
+        AnimatedSwitcher(
+          duration: const Duration(milliseconds: 250),
+          transitionBuilder: (c, a) => ScaleTransition(scale: a, child: c),
+          child: saved
+              ? const Padding(
+                  key: ValueKey('saved'),
+                  padding: EdgeInsets.only(left: 6),
+                  child: Icon(Icons.favorite_rounded, color: Color(0xFFFF2D55), size: 18),
+                )
+              : const SizedBox(key: ValueKey('no')),
         ),
         if (trailing != null) ...[const SizedBox(width: 8), trailing!],
       ]),
@@ -492,17 +517,11 @@ class GroupCard extends StatelessWidget {
 }
 
 // ---------------------------------------------------------------- helpers
-void toast(BuildContext context, String msg, {bool error = false}) {
-  ScaffoldMessenger.of(context)
-    ..hideCurrentSnackBar()
-    ..showSnackBar(SnackBar(
-      content: Row(children: [
-        Icon(error ? Icons.error_outline : Icons.check_circle_outline,
-            color: error ? const Color(0xFFFCA5A5) : const Color(0xFF86EFAC), size: 20),
-        const SizedBox(width: 10),
-        Expanded(child: Text(msg)),
-      ]),
-    ));
+/// Feedback pill that drops in from the top of the screen (MC Lab style).
+void toast(BuildContext context, String msg, {bool error = false, IconData? icon}) {
+  showTopBanner(context, msg,
+      icon: icon ?? (error ? Icons.error_rounded : Icons.check_circle_rounded),
+      color: error ? AppColors.danger : AppColors.success);
 }
 
 Future<bool> confirm(BuildContext context,

@@ -8,6 +8,7 @@ import '../../data/app_store.dart';
 import '../../data/models.dart';
 import '../../services/security.dart';
 import '../shell/home_shell.dart';
+import 'event_actions.dart';
 import 'event_detail_screen.dart';
 import 'event_form_screen.dart';
 
@@ -24,6 +25,8 @@ class _EventsScreenState extends State<EventsScreen> {
   String _kind = 'All';
   bool _searching = false;
   bool _allDates = false;
+  bool _savedOnly = false;
+  String _sort = 'date';
   final _q = TextEditingController();
 
   static const _kinds = ['All', 'Seminar', 'Workshop', 'Meeting', 'Competition', 'Social', 'Sports'];
@@ -55,8 +58,18 @@ class _EventsScreenState extends State<EventsScreen> {
             (s?.name.toLowerCase().contains(q) ?? false);
       }).toList();
     }
-    final showAll = q.isNotEmpty || _allDates;
+    if (_savedOnly) events = events.where(store.isSaved).toList();
+    final showAll = q.isNotEmpty || _allDates || _savedOnly;
     final list = showAll ? events : events.where((e) => WeekStrip.dayOf(e.startAt) == _day).toList();
+    switch (_sort) {
+      case 'az':
+        list.sort((a, b) => a.title.toLowerCase().compareTo(b.title.toLowerCase()));
+      case 'popular':
+        list.sort((a, b) => b.registeredIds.length.compareTo(a.registeredIds.length));
+      default:
+        list.sort((a, b) => a.startAt.compareTo(b.startAt));
+    }
+    final regCount = store.myRegistrations.length;
     final canCreate = u.societyId != null && Perm.manageSociety(u, u.societyId!) && u.role == UserRole.society;
 
     return Scaffold(
@@ -87,6 +100,13 @@ class _EventsScreenState extends State<EventsScreen> {
                       ? const Headline('Your\n', 'events', size: 28)
                       : const Headline('Campus\n', 'calendar', size: 28),
                 ),
+                if (u.role == UserRole.student) ...[
+                  CircleIconButton(Icons.event_seat_outlined,
+                      tooltip: 'Your registrations',
+                      badgeCount: regCount,
+                      onTap: () => showMyRegistrations(context)),
+                  const SizedBox(width: 8),
+                ],
                 CircleIconButton(_searching ? Icons.close_rounded : Icons.search_rounded,
                     tooltip: 'Search', onTap: () {
                   setState(() {
@@ -139,17 +159,40 @@ class _EventsScreenState extends State<EventsScreen> {
           ),
           SliverToBoxAdapter(
             child: Padding(
+              padding: const EdgeInsets.fromLTRB(20, 12, 20, 0),
+              child: Column(children: [
+                SegmentedTabs<String>(
+                  segments: const {'date': 'Soonest', 'az': 'A–Z', 'popular': 'Popular'},
+                  value: _sort,
+                  onChanged: (v) => setState(() => _sort = v),
+                ),
+                const SizedBox(height: 10),
+                SwitchRow(
+                  icon: Icons.favorite_border_rounded,
+                  title: 'Saved only',
+                  value: _savedOnly,
+                  onChanged: (v) => setState(() => _savedOnly = v),
+                ),
+              ]),
+            ),
+          ),
+          SliverToBoxAdapter(
+            child: Padding(
               padding: const EdgeInsets.fromLTRB(20, 14, 12, 8),
               child: Row(children: [
                 Expanded(
                   child: Text(
                     showAll
-                        ? (q.isNotEmpty ? '${list.length} results' : 'All dates')
+                        ? (q.isNotEmpty
+                            ? '${list.length} results'
+                            : _savedOnly
+                                ? '${list.length} saved'
+                                : 'All dates')
                         : (_day == WeekStrip.dayOf(now) ? 'Today' : Fmt.day(_day)),
                     style: AppText.heading.copyWith(fontSize: 17),
                   ),
                 ),
-                if (q.isEmpty)
+                if (q.isEmpty && !_savedOnly)
                   TextButton(
                     onPressed: () => setState(() => _allDates = !_allDates),
                     child: Text(_allDates ? 'By day' : 'Show all',
@@ -162,21 +205,33 @@ class _EventsScreenState extends State<EventsScreen> {
             SliverToBoxAdapter(
               child: EmptyState(
                 icon: Icons.event_busy_outlined,
-                title: 'No events ${showAll ? 'found' : 'on this day'}',
-                message: showAll
+                title: _savedOnly ? 'No saved events' : 'No events ${showAll ? 'found' : 'on this day'}',
+                message: _savedOnly
+                    ? 'Double-tap an event, or long-press it and choose Save.'
+                    : showAll
                     ? 'Try a different search or category.'
                     : 'Pick a day with a blue marker, or tap Show all.',
               ),
             ),
           SliverPadding(
-            padding: const EdgeInsets.fromLTRB(20, 0, 20, kNavClearance + 40),
+            padding: const EdgeInsets.fromLTRB(20, 0, 20, 16),
             sliver: SliverList.separated(
               itemCount: list.length,
               separatorBuilder: (_, _) => const SizedBox(height: 10),
               itemBuilder: (_, i) => EventTile(list[i],
-                  onTap: () => push(context, EventDetailScreen(eventId: list[i].id))),
+                  onTap: () => push(context, EventDetailScreen(eventId: list[i].id)),
+                  onDoubleTap: () => toggleSaveEvent(context, list[i]),
+                  onLongPress: () => showEventActions(context, list[i])),
             ),
           ),
+          if (list.isNotEmpty)
+            SliverToBoxAdapter(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(20, 0, 20, kNavClearance + 40),
+                child: Text('Tip: tap an event to open it, double-tap to save, long-press for more options.',
+                    style: AppText.small, textAlign: TextAlign.center),
+              ),
+            ),
         ]),
       ),
     );

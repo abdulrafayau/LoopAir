@@ -48,6 +48,8 @@ class SocietyHome extends StatelessWidget {
         Padding(
           padding: const EdgeInsets.fromLTRB(20, 12, 16, 0),
           child: Row(children: [
+            CircleIconButton(Icons.menu_rounded, tooltip: 'Menu', onTap: () => HomeShell.openDrawer(context)),
+            const SizedBox(width: 10),
             SocietyAvatar(s, size: 46),
             const SizedBox(width: 12),
             Expanded(

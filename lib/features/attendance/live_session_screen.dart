@@ -11,6 +11,7 @@ import '../../data/app_store.dart';
 import '../../data/models.dart';
 import '../../services/location_service.dart';
 import '../events/attendees_screen.dart';
+import '../playground/headcount_screen.dart';
 
 /// The organiser's / seminar advisor's screen at the gate. Shows a QR that
 /// rotates every 20 s plus the matching 6-digit code, and live counts.
@@ -57,6 +58,11 @@ class _LiveSessionScreenState extends State<LiveSessionScreen> {
         foregroundColor: Colors.white,
         title: Text('Live check-in', style: AppText.heading.copyWith(color: Colors.white)),
         actions: [
+          IconButton(
+            tooltip: 'Gate headcount',
+            icon: const Icon(Icons.exposure_plus_1_rounded),
+            onPressed: () => push(context, HeadcountScreen(eventId: e.id)),
+          ),
           IconButton(
             tooltip: 'Attendees',
             icon: const Icon(Icons.people_alt_outlined),

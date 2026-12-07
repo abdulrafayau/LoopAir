@@ -76,7 +76,9 @@ class _StudentHomeState extends State<StudentHome> {
           Padding(
             padding: const EdgeInsets.fromLTRB(20, 12, 16, 0),
             child: Row(children: [
-              UserAvatar(u, size: 46),
+              CircleIconButton(Icons.menu_rounded, tooltip: 'Menu', onTap: () => HomeShell.openDrawer(context)),
+            const SizedBox(width: 10),
+            UserAvatar(u, size: 46),
               const SizedBox(width: 12),
               Expanded(
                 child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -104,6 +106,12 @@ class _StudentHomeState extends State<StudentHome> {
             ]),
           ),
           const SizedBox(height: 20),
+
+          // ---- promo carousel
+          if (_slides(context, store, u, live, upcoming).isNotEmpty) ...[
+            PromoCarousel(slides: _slides(context, store, u, live, upcoming)),
+            const SizedBox(height: 18),
+          ],
 
           // ---- active session
           if (open != null && openEvent != null)
@@ -219,6 +227,48 @@ class _StudentHomeState extends State<StudentHome> {
   }
 }
 
+List<PromoSlide> _slides(BuildContext context, AppStore store, AppUser u, List<CampusEvent> live,
+    List<CampusEvent> upcoming) {
+  final out = <PromoSlide>[];
+  for (final e in live.take(2)) {
+    out.add(PromoSlide(
+      eyebrow: 'Live now · ${store.societyById(e.societyId)?.shortName ?? ''}',
+      title: e.title,
+      subtitle: '${e.venue} · until ${Fmt.time(e.endAt)}',
+      color: AppColors.live,
+      onTap: () => push(context, EventDetailScreen(eventId: e.id)),
+    ));
+  }
+  final pinned = store.announcementsFor(u).where((a) => a.pinned).firstOrNull;
+  if (pinned != null) {
+    out.add(PromoSlide(
+      eyebrow: 'Pinned notice',
+      title: pinned.title,
+      subtitle: pinned.body,
+      color: AppColors.navy,
+      onTap: () => push(context, const AnnouncementsScreen()),
+    ));
+  }
+  if (upcoming.isNotEmpty) {
+    final e = upcoming.first;
+    out.add(PromoSlide(
+      eyebrow: 'Coming up',
+      title: e.title,
+      subtitle: '${Fmt.day(e.startAt)} · ${Fmt.time(e.startAt)} · ${e.venue}',
+      color: AppColors.brand,
+      onTap: () => push(context, EventDetailScreen(eventId: e.id)),
+    ));
+  }
+  out.add(PromoSlide(
+    eyebrow: 'Got an idea?',
+    title: 'Start a society',
+    subtitle: 'Send a proposal to the Office of Student Affairs',
+    color: AppColors.success,
+    onTap: () => push(context, const SocietyRequestScreen()),
+  ));
+  return out;
+}
+
 class _ActiveSessionCard extends StatelessWidget {
   final AttendanceRecord record;
   final CampusEvent event;
@@ -261,12 +311,13 @@ class _ActiveSessionCard extends StatelessWidget {
         const SizedBox(height: 18),
         Row(children: [
           Expanded(
-            child: FilledButton.icon(
-              style: FilledButton.styleFrom(
-                  backgroundColor: Colors.white, foregroundColor: AppColors.navy, minimumSize: const Size(0, 50)),
-              onPressed: () => performCheckOut(context, record),
-              icon: const Icon(Icons.logout_rounded, size: 20),
-              label: const Text('Leave'),
+            child: SlideToConfirm(
+              label: 'slide to leave',
+              height: 52,
+              knobColor: AppColors.live,
+              trackColor: AppColors.navySoft,
+              labelColor: Colors.white70,
+              onConfirmed: () => performCheckOut(context, record, confirmFirst: false),
             ),
           ),
           const SizedBox(width: 10),

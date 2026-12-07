@@ -19,7 +19,7 @@ class _EventFormScreenState extends State<EventFormScreen> {
   final _form = GlobalKey<FormState>();
   late final _title = TextEditingController(text: widget.existing?.title);
   late final _desc = TextEditingController(text: widget.existing?.description);
-  late final _cap = TextEditingController(text: '${widget.existing?.capacity ?? 0}');
+  late int _capacity = widget.existing?.capacity ?? 0;
   late final _advisor = TextEditingController(text: widget.existing?.advisorName);
   late EventKind _kind = widget.existing?.kind ?? EventKind.seminar;
   late AttendanceMode _mode = widget.existing?.mode ?? AttendanceMode.checkInOut;
@@ -32,7 +32,7 @@ class _EventFormScreenState extends State<EventFormScreen> {
 
   @override
   void dispose() {
-    for (final c in [_title, _desc, _cap, _advisor]) {
+    for (final c in [_title, _desc, _advisor]) {
       c.dispose();
     }
     super.dispose();
@@ -65,7 +65,14 @@ class _EventFormScreenState extends State<EventFormScreen> {
   }
 
   void _save() {
-    if (!_form.currentState!.validate()) return;
+    if (!_form.currentState!.validate()) {
+      toast(context, 'Please fix the highlighted fields', error: true);
+      return;
+    }
+    if (!_end.isAfter(_start)) {
+      toast(context, 'The event must end after it starts', error: true);
+      return;
+    }
     final store = context.read<AppStore>();
     final ex = widget.existing;
     final e = CampusEvent(
@@ -84,7 +91,7 @@ class _EventFormScreenState extends State<EventFormScreen> {
       createdBy: ex?.createdBy ?? store.currentUser!.id,
       checkInOpen: ex?.checkInOpen ?? false,
       secret: ex?.secret ?? store.newId('k'),
-      capacity: int.tryParse(_cap.text) ?? 0,
+      capacity: _capacity,
       status: ex?.status ?? EventStatus.published,
       registeredIds: ex?.registeredIds,
       advisorName: _advisor.text.trim().isEmpty ? null : _advisor.text.trim(),
@@ -103,9 +110,23 @@ class _EventFormScreenState extends State<EventFormScreen> {
       body: Form(
         key: _form,
         child: ListView(padding: const EdgeInsets.fromLTRB(20, 0, 20, 40), children: [
+          const SizedBox(height: 8),
+          _LivePreview(
+            society: store.societyById(widget.societyId),
+            title: _title.text.trim(),
+            kind: _kind,
+            venue: _venue.name,
+            start: _start,
+            end: _end,
+            capacity: _capacity,
+          ),
+          const SizedBox(height: 6),
+          Text('Live preview', style: AppText.small, textAlign: TextAlign.center),
           const FieldLabel('Title'),
           TextFormField(
             controller: _title,
+            onChanged: (_) => setState(() {}),
+            autovalidateMode: AutovalidateMode.onUserInteraction,
             decoration: const InputDecoration(hintText: 'e.g. Seerah-un-Nabi Seminar'),
             validator: (v) => (v == null || v.trim().length < 4) ? 'Give the event a clear title' : null,
           ),
@@ -210,22 +231,22 @@ class _EventFormScreenState extends State<EventFormScreen> {
             decoration: const InputDecoration(hintText: 'What will happen, who should attend, what to bring'),
             validator: (v) => (v == null || v.trim().length < 10) ? 'Add a short description' : null,
           ),
+          const FieldLabel('Capacity', hint: '0 = open to all'),
           Row(children: [
             Expanded(
-              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                const FieldLabel('Capacity', hint: '0 = open'),
-                TextFormField(controller: _cap, keyboardType: TextInputType.number),
-              ]),
+              child: Text(_capacity == 0 ? 'No seat limit' : '$_capacity seats',
+                  style: AppText.bodyStrong),
             ),
-            const SizedBox(width: 10),
-            Expanded(
-              flex: 2,
-              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                const FieldLabel('Advisor issuing check-in'),
-                TextFormField(controller: _advisor, decoration: const InputDecoration(hintText: 'Optional')),
-              ]),
+            QuantityStepper(
+              value: _capacity,
+              step: 10,
+              max: 5000,
+              format: (v) => v == 0 ? 'Open' : '$v',
+              onChanged: (v) => setState(() => _capacity = v),
             ),
           ]),
+          const FieldLabel('Advisor issuing check-in'),
+          TextFormField(controller: _advisor, decoration: const InputDecoration(hintText: 'Optional')),
           const SizedBox(height: 24),
           FilledButton(
             onPressed: _save,
@@ -233,6 +254,63 @@ class _EventFormScreenState extends State<EventFormScreen> {
           ),
         ]),
       ),
+    );
+  }
+}
+
+/// Card at the top of the form that updates as the organiser types.
+class _LivePreview extends StatelessWidget {
+  final Society? society;
+  final String title;
+  final EventKind kind;
+  final String venue;
+  final DateTime start, end;
+  final int capacity;
+  const _LivePreview(
+      {required this.society,
+      required this.title,
+      required this.kind,
+      required this.venue,
+      required this.start,
+      required this.end,
+      required this.capacity});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(22),
+        border: Border.all(color: AppColors.brand.withValues(alpha: 0.35), width: 1.5),
+        boxShadow: [
+          BoxShadow(color: AppColors.brand.withValues(alpha: 0.12), blurRadius: 20, offset: const Offset(0, 6)),
+        ],
+      ),
+      child: Row(children: [
+        AnimatedSwitcher(
+          duration: const Duration(milliseconds: 250),
+          transitionBuilder: (c, a) => ScaleTransition(scale: a, child: c),
+          child: IconBadge(kind.icon,
+              key: ValueKey(kind), bg: AppColors.sunken, fg: AppColors.ink, size: 54),
+        ),
+        const SizedBox(width: 14),
+        Expanded(
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(title.isEmpty ? 'Event title' : title,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: AppText.heading.copyWith(color: title.isEmpty ? AppColors.subtle : AppColors.ink)),
+            const SizedBox(height: 2),
+            Text('${society?.shortName ?? ''} · ${kind.label} · $venue',
+                style: AppText.small, maxLines: 1, overflow: TextOverflow.ellipsis),
+            const SizedBox(height: 6),
+            Text('${Fmt.day(start)} · ${Fmt.time(start)} – ${Fmt.time(end)}',
+                style: AppText.bodyStrong.copyWith(color: AppColors.brand)),
+            if (capacity > 0) Text('$capacity seats', style: AppText.small),
+          ]),
+        ),
+      ]),
     );
   }
 }

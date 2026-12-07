@@ -25,6 +25,8 @@ class AppUser {
   String? societyId; // faculty focal / society account binding
   bool active;
   DateTime createdAt;
+  /// Events the user bookmarked (double-tap / long-press "Save").
+  List<String> savedEventIds;
 
   AppUser({
     required this.id,
@@ -37,7 +39,9 @@ class AppUser {
     this.societyId,
     this.active = true,
     DateTime? createdAt,
-  }) : createdAt = createdAt ?? DateTime.now();
+    List<String>? savedEventIds,
+  })  : createdAt = createdAt ?? DateTime.now(),
+        savedEventIds = savedEventIds ?? [];
 
   String get initials {
     const titles = {'dr', 'dr.', 'mr', 'mr.', 'ms', 'ms.', 'mrs', 'mrs.', 'engr', 'engr.', 'prof', 'prof.'};
@@ -62,6 +66,7 @@ class AppUser {
         'societyId': societyId,
         'active': active,
         'createdAt': createdAt.toIso8601String(),
+        'savedEventIds': savedEventIds,
       };
 
   factory AppUser.fromJson(Map<String, dynamic> j) => AppUser(
@@ -75,6 +80,7 @@ class AppUser {
         societyId: j['societyId'],
         active: j['active'] ?? true,
         createdAt: _dt(j['createdAt']),
+        savedEventIds: (j['savedEventIds'] as List?)?.cast<String>().toList(),
       );
 }
 

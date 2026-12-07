@@ -223,7 +223,7 @@ class PageHeader extends StatelessWidget {
 }
 
 /// Horizontal day strip with a marker under days that have items.
-class WeekStrip extends StatelessWidget {
+class WeekStrip extends StatefulWidget {
   final DateTime selected;
   final Set<DateTime> marked;
   final ValueChanged<DateTime> onSelect;
@@ -238,19 +238,35 @@ class WeekStrip extends StatelessWidget {
   static DateTime dayOf(DateTime d) => DateTime(d.year, d.month, d.day);
 
   @override
+  State<WeekStrip> createState() => _WeekStripState();
+}
+
+class _WeekStripState extends State<WeekStrip> {
+  // The strip starts a week back; open it with today near the left edge.
+  final _scroll = ScrollController(initialScrollOffset: 52.0 * 5);
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
-    final today = dayOf(DateTime.now());
+    final selected = widget.selected, marked = widget.marked, onSelect = widget.onSelect, days = widget.days;
+    final today = WeekStrip.dayOf(DateTime.now());
     const names = ['MO', 'TU', 'WE', 'TH', 'FR', 'SA', 'SU'];
     return SizedBox(
       height: 80,
       child: ListView.separated(
+        controller: _scroll,
         scrollDirection: Axis.horizontal,
         padding: const EdgeInsets.symmetric(horizontal: 16),
         itemCount: days,
         separatorBuilder: (_, _) => const SizedBox(width: 4),
         itemBuilder: (_, i) {
           final d = today.add(Duration(days: i - 7));
-          final sel = dayOf(selected) == d;
+          final sel = WeekStrip.dayOf(selected) == d;
           final has = marked.contains(d);
           final isToday = d == today;
           return GestureDetector(

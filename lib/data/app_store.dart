@@ -312,6 +312,46 @@ class AppStore extends ChangeNotifier {
     _commit(null);
   }
 
+  void markRead(AppNotification n) {
+    if (n.userId != currentUser?.id || n.read) return;
+    n.read = true;
+    _commit(null);
+  }
+
+  void deleteNotification(AppNotification n) {
+    if (n.userId != currentUser?.id) return;
+    notifications.remove(n);
+    _commit(null);
+  }
+
+  void clearNotifications() {
+    final uid = currentUser?.id;
+    notifications.removeWhere((n) => n.userId == uid);
+    _commit(null);
+  }
+
+  // ------------------------------------------------------------- bookmarks
+  bool isSaved(CampusEvent e) => currentUser?.savedEventIds.contains(e.id) ?? false;
+
+  /// Toggles a bookmark; returns true when the event is now saved.
+  bool toggleSaved(CampusEvent e) {
+    final u = currentUser;
+    if (u == null) return false;
+    final saved = !u.savedEventIds.remove(e.id);
+    if (saved) u.savedEventIds.add(e.id);
+    _commit(null);
+    return saved;
+  }
+
+  List<CampusEvent> get myRegistrations {
+    final uid = currentUser?.id;
+    final now = DateTime.now();
+    return events
+        .where((e) => e.registeredIds.contains(uid) && e.status == EventStatus.published && !e.isPast(now))
+        .toList()
+      ..sort((a, b) => a.startAt.compareTo(b.startAt));
+  }
+
   // --------------------------------------------------------------- lookups
   AppUser? userById(String? id) => users.where((u) => u.id == id).firstOrNull;
   Society? societyById(String? id) => societies.where((s) => s.id == id).firstOrNull;
