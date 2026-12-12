@@ -75,6 +75,21 @@ class _RegisterScreenState extends State<RegisterScreen> {
         );
     if (!mounted) return;
     if (err != null) {
+      if (err.startsWith('CONFIRM_EMAIL:')) {
+        setState(() => _busy = false);
+        await showDialog<void>(
+          context: context,
+          builder: (c) => AlertDialog(
+            title: const Text('Confirm your email'),
+            content: Text(err.substring('CONFIRM_EMAIL:'.length)),
+            actions: [
+              FilledButton(onPressed: () => Navigator.pop(c), child: const Text('OK')),
+            ],
+          ),
+        );
+        if (mounted) Navigator.pop(context);
+        return;
+      }
       setState(() {
         _error = err;
         _busy = false;

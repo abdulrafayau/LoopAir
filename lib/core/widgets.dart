@@ -623,3 +623,19 @@ bool guarded(BuildContext context, VoidCallback action, {String? success}) {
     return false;
   }
 }
+
+/// Runs an async store mutation and turns errors into a toast.
+Future<bool> guardedAsync(BuildContext context, Future<void> Function() action,
+    {String? success}) async {
+  try {
+    await action();
+    if (success != null && context.mounted) toast(context, success);
+    return true;
+  } on PermissionDenied catch (e) {
+    if (context.mounted) toast(context, e.message, error: true);
+    return false;
+  } catch (e) {
+    if (context.mounted) toast(context, e.toString().replaceFirst('Exception: ', ''), error: true);
+    return false;
+  }
+}

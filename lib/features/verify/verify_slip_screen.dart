@@ -5,6 +5,7 @@ import '../../core/format.dart';
 import '../../core/theme.dart';
 import '../../core/widgets.dart';
 import '../../data/app_store.dart';
+import '../../data/cloud_sync.dart';
 import '../../data/models.dart';
 
 /// Public page for class instructors: paste a slip code, see if it's real.
@@ -17,14 +18,19 @@ class VerifySlipScreen extends StatefulWidget {
 
 class _VerifySlipScreenState extends State<VerifySlipScreen> {
   final _ctl = TextEditingController();
-  AttendanceRecord? _found;
+  SlipVerification? _found;
   bool _searched = false;
+  bool _busy = false;
 
-  void _check() {
+  Future<void> _check() async {
     FocusScope.of(context).unfocus();
+    setState(() => _busy = true);
+    final res = await context.read<AppStore>().lookupSlip(_ctl.text);
+    if (!mounted) return;
     setState(() {
+      _busy = false;
       _searched = true;
-      _found = context.read<AppStore>().findBySlip(_ctl.text);
+      _found = res;
     });
   }
 
@@ -36,10 +42,8 @@ class _VerifySlipScreenState extends State<VerifySlipScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final store = context.watch<AppStore>();
-    final r = _found;
-    final e = r == null ? null : store.eventById(r.eventId);
-    final u = r == null ? null : store.userById(r.userId);
+    final v = _found;
+    final r = v?.record;
     final valid = r != null &&
         r.status != AttendanceStatus.rejected &&
         (r.status == AttendanceStatus.verified || (!r.isOpen && r.flags.isEmpty));
@@ -61,9 +65,9 @@ class _VerifySlipScreenState extends State<VerifySlipScreen> {
           onSubmitted: (_) => _check(),
         ),
         const SizedBox(height: 12),
-        FilledButton(onPressed: _check, child: const Text('Check slip')),
+        FilledButton(onPressed: _busy ? null : _check, child: Text(_busy ? 'Checking…' : 'Check slip')),
         const SizedBox(height: 24),
-        if (_searched && r == null)
+        if (_searched && v == null)
           AppCard(
             color: AppColors.dangerTint,
             child: Row(children: [
@@ -75,7 +79,7 @@ class _VerifySlipScreenState extends State<VerifySlipScreen> {
               ),
             ]),
           ),
-        if (r != null)
+        if (v != null && r != null)
           AppCard(
             padding: const EdgeInsets.all(18),
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -90,10 +94,15 @@ class _VerifySlipScreenState extends State<VerifySlipScreen> {
                 ),
               ]),
               const SizedBox(height: 12),
-              InfoRow(icon: Icons.person_outline, label: 'Student', value: '${u?.name} · ${u?.regNo}'),
-              InfoRow(icon: Icons.event_outlined, label: 'Event', value: e?.title ?? 'Removed'),
-              if (e != null)
-                InfoRow(icon: Icons.schedule_rounded, label: 'Scheduled', value: Fmt.range(e.startAt, e.endAt)),
+              InfoRow(
+                  icon: Icons.person_outline,
+                  label: 'Student',
+                  value: v.studentRegNo == null ? v.studentName : '${v.studentName} · ${v.studentRegNo}'),
+              InfoRow(icon: Icons.event_outlined, label: 'Event', value: v.eventTitle),
+              InfoRow(
+                  icon: Icons.schedule_rounded,
+                  label: 'Scheduled',
+                  value: Fmt.range(v.eventStartAt, v.eventEndAt)),
               InfoRow(
                   icon: Icons.login_rounded,
                   label: 'Present',

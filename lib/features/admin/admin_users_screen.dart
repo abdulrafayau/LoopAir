@@ -105,6 +105,7 @@ class _UserFormScreenState extends State<UserFormScreen> {
   final _pw = TextEditingController();
   late UserRole _role = widget.existing?.role ?? UserRole.student;
   late String? _soc = widget.existing?.societyId;
+  bool _busy = false;
 
   @override
   void initState() {
@@ -120,14 +121,15 @@ class _UserFormScreenState extends State<UserFormScreen> {
     super.dispose();
   }
 
-  void _save() {
-    if (!_form.currentState!.validate()) return;
+  Future<void> _save() async {
+    if (!_form.currentState!.validate() || _busy) return;
     final store = context.read<AppStore>();
     final ex = widget.existing;
     if (store.emailTaken(_email.text.trim(), exceptId: ex?.id)) {
       toast(context, 'That email is already in use', error: true);
       return;
     }
+    setState(() => _busy = true);
     final u = AppUser(
       id: ex?.id ?? store.newId('u'),
       name: _name.text.trim(),
@@ -140,8 +142,8 @@ class _UserFormScreenState extends State<UserFormScreen> {
       active: ex?.active ?? true,
       createdAt: ex?.createdAt,
     );
-    final ok = guarded(context, () {
-      store.saveUser(u, newPassword: _pw.text.isEmpty ? null : _pw.text);
+    final ok = await guardedAsync(context, () async {
+      await store.saveUser(u, newPassword: _pw.text.isEmpty ? null : _pw.text);
       // keep the society's binding in sync
       final s = store.societyById(u.societyId);
       if (s != null) {
@@ -150,6 +152,8 @@ class _UserFormScreenState extends State<UserFormScreen> {
         store.saveSociety(s);
       }
     }, success: ex == null ? 'User created' : 'User updated');
+    if (!mounted) return;
+    setState(() => _busy = false);
     if (ok) Navigator.pop(context);
   }
 
@@ -174,7 +178,12 @@ class _UserFormScreenState extends State<UserFormScreen> {
                     confirmLabel: 'Delete',
                     destructive: true);
                 if (ok && context.mounted) {
-                  if (guarded(context, () => store.deleteUser(ex), success: 'User deleted')) Navigator.pop(context);
+                  setState(() => _busy = true);
+                  final deleted = await guardedAsync(context, () => store.deleteUser(ex),
+                      success: 'User deleted');
+                  if (!context.mounted) return;
+                  setState(() => _busy = false);
+                  if (deleted) Navigator.pop(context);
                 }
               },
             ),
@@ -241,12 +250,21 @@ class _UserFormScreenState extends State<UserFormScreen> {
                 value: ex.active,
                 title: Text('Account active', style: AppText.bodyStrong),
                 subtitle: Text('Inactive users cannot sign in', style: AppText.small),
-                onChanged: (v) => guarded(context, () => store.setUserActive(ex, v)),
+                onChanged: _busy
+                    ? null
+                    : (v) async {
+                        setState(() => _busy = true);
+                        await guardedAsync(context, () => store.setUserActive(ex, v));
+                        if (mounted) setState(() => _busy = false);
+                      },
               ),
             ),
           ],
           const SizedBox(height: 24),
-          FilledButton(onPressed: _save, child: Text(ex == null ? 'Create user' : 'Save changes')),
+          FilledButton(
+            onPressed: _busy ? null : _save,
+            child: Text(_busy ? 'Saving…' : (ex == null ? 'Create user' : 'Save changes')),
+          ),
         ]),
       ),
     );

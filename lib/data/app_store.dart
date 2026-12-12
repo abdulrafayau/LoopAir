@@ -3,9 +3,12 @@ import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../services/location_service.dart';
 import '../services/security.dart';
+import '../services/supabase_config.dart';
+import 'cloud_sync.dart';
 import 'models.dart';
 import 'seed.dart';
 
@@ -50,6 +53,51 @@ class AppStore extends ChangeNotifier {
   AppUser? currentUser;
   bool ready = false;
 
+  CloudSync? get _cloud => SupabaseConfig.isReady ? CloudSync(SupabaseConfig.client) : null;
+  bool get isCloud => _cloud != null;
+
+  void _syncCloud(Future<void> Function(CloudSync c) op) {
+    final c = _cloud;
+    if (c == null) return;
+    op(c).catchError((Object err) {
+      debugPrint('Supabase sync error: $err');
+    });
+  }
+
+  Future<void> _loadCloudData(String uid) async {
+    final c = _cloud!;
+    final profile = await c.fetchProfile(uid);
+    if (profile == null || !profile.active) {
+      currentUser = profile;
+      return;
+    }
+    final snap = await c.fetchAll(isAdmin: profile.role == UserRole.admin);
+    users = snap.users;
+    societies = snap.societies;
+    events = snap.events;
+    attendance = snap.attendance;
+    requests = snap.requests;
+    lostItems = snap.lostItems;
+    announcements = snap.announcements;
+    feedback = snap.feedback;
+    audit = snap.audit;
+    notifications = snap.notifications;
+    currentUser = userById(uid) ?? profile;
+  }
+
+  void _clearCloudLists() {
+    users = [];
+    societies = [];
+    events = [];
+    attendance = [];
+    requests = [];
+    lostItems = [];
+    announcements = [];
+    feedback = [];
+    audit = [];
+    notifications = [];
+  }
+
   final _rand = Random();
   String newId(String prefix) =>
       '${prefix}_${DateTime.now().microsecondsSinceEpoch.toRadixString(36)}${_rand.nextInt(999)}';
@@ -57,6 +105,34 @@ class AppStore extends ChangeNotifier {
   // ------------------------------------------------------------ persistence
   Future<void> load() async {
     final prefs = await SharedPreferences.getInstance();
+    onboarded = prefs.getBool(_onboardKey) ?? false;
+    final t = prefs.getString(_throttleKey);
+    if (t != null) {
+      try {
+        throttle.restore(jsonDecode(t));
+      } catch (_) {}
+    }
+
+    if (isCloud) {
+      final session = SupabaseConfig.client.auth.currentSession;
+      if (session != null) {
+        try {
+          await _loadCloudData(session.user.id);
+          if (currentUser == null || !currentUser!.active) {
+            await SupabaseConfig.client.auth.signOut();
+            currentUser = null;
+            _clearCloudLists();
+          }
+        } catch (err) {
+          debugPrint('Cloud load failed: $err');
+          currentUser = null;
+        }
+      }
+      ready = true;
+      notifyListeners();
+      return;
+    }
+
     final raw = prefs.getString(_key);
     if (raw == null) {
       _applySeed();
@@ -71,13 +147,6 @@ class AppStore extends ChangeNotifier {
     if (sid != null) {
       final u = userById(sid);
       currentUser = (u != null && u.active) ? u : null;
-    }
-    onboarded = prefs.getBool(_onboardKey) ?? false;
-    final t = prefs.getString(_throttleKey);
-    if (t != null) {
-      try {
-        throttle.restore(jsonDecode(t));
-      } catch (_) {}
     }
     ready = true;
     await _save();
@@ -143,14 +212,17 @@ class AppStore extends ChangeNotifier {
       };
 
   Future<void> _save() async {
+    if (isCloud) return;
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_key, jsonEncode(_toJson()));
   }
 
   void _commit(String? auditAction) {
     if (auditAction != null) {
-      audit.insert(
-          0, AuditEntry(at: DateTime.now(), actorId: currentUser?.id ?? 'system', action: auditAction));
+      final entry =
+          AuditEntry(at: DateTime.now(), actorId: currentUser?.id ?? 'system', action: auditAction);
+      audit.insert(0, entry);
+      _syncCloud((c) => c.insertAudit(entry));
     }
     notifyListeners();
     _save();
@@ -158,6 +230,9 @@ class AppStore extends ChangeNotifier {
 
   Future<void> resetDemoData() async {
     _guard(Perm.isAdmin(currentUser));
+    if (isCloud) {
+      throw PermissionDenied('Demo reset is disabled while connected to the cloud database');
+    }
     _applySeed();
     final keep = currentUser?.id;
     currentUser = keep == null ? null : userById(keep);
@@ -192,6 +267,42 @@ class AppStore extends ChangeNotifier {
       final m = lock.inMinutes, sec = lock.inSeconds % 60;
       return 'Too many attempts. Try again in ${m > 0 ? '$m min ' : ''}${sec}s.';
     }
+    if (isCloud) {
+      try {
+        final res = await SupabaseConfig.client.auth.signInWithPassword(
+          email: key,
+          password: password,
+        );
+        final uid = res.user?.id;
+        if (uid == null) return 'Email or password is incorrect';
+        await _loadCloudData(uid);
+        if (currentUser == null || !currentUser!.active) {
+          await SupabaseConfig.client.auth.signOut();
+          currentUser = null;
+          _clearCloudLists();
+          return 'This account has been deactivated. Contact the administrator.';
+        }
+        throttle.success(key);
+        _saveThrottle();
+        notifyListeners();
+        return null;
+      } on AuthException catch (e) {
+        final msg = e.message.toLowerCase();
+        if (msg.contains('email not confirmed')) {
+          return 'Please confirm your email address before signing in.';
+        }
+        throttle.fail(key);
+        _saveThrottle();
+        final left = throttle.attemptsLeft(key);
+        final lockNow = throttle.lockRemaining(key);
+        if (lockNow != null) return 'Too many attempts. Account locked for ${lockNow.inMinutes + 1} min.';
+        return left <= 2
+            ? 'Email or password is incorrect. $left attempt${left == 1 ? '' : 's'} left.'
+            : 'Email or password is incorrect';
+      } catch (e) {
+        return 'Could not connect to server. Please try again.';
+      }
+    }
     final u = users.where((u) => u.email.toLowerCase() == key).firstOrNull;
     // Hash even for unknown emails so response time doesn't reveal them.
     final ok = await PasswordHasher.verifyAsync(password, u?.passwordHash ?? _dummyHash);
@@ -224,11 +335,50 @@ class AppStore extends ChangeNotifier {
     final e = email.trim().toLowerCase();
     if (!EmailRules.valid(e)) return 'Enter a valid email address';
     if (!EmailRules.isUniversity(e)) return 'Use your Air University email (@au.edu.pk)';
+    if (!PasswordPolicy.ok(password)) return 'Password does not meet the requirements';
+
+    if (isCloud) {
+      try {
+        final res = await SupabaseConfig.client.auth.signUp(
+          email: e,
+          password: password,
+          data: {
+            'name': name.trim(),
+            'reg_no': regNo.trim(),
+            'department': department,
+          },
+        );
+        final uid = res.user?.id;
+        if (uid == null) return 'Could not create account. Please try again.';
+        if (res.session == null) {
+          return 'CONFIRM_EMAIL:We sent a confirmation link to $e. Open it to activate your account, then sign in.';
+        }
+        await _loadCloudData(uid);
+        _notify(uid, NoticeKind.system, 'Welcome to LoopAir',
+            'Browse societies, check in to events and keep your attendance slips in one place.');
+        final entry = AuditEntry(at: DateTime.now(), actorId: uid, action: 'Student registered: $e');
+        audit.insert(0, entry);
+        _syncCloud((c) => c.insertAudit(entry));
+        notifyListeners();
+        return null;
+      } on AuthException catch (err) {
+        final m = err.message.toLowerCase();
+        if (m.contains('already registered') || m.contains('already exists')) {
+          return 'An account with this email already exists';
+        }
+        if (m.contains('reg_no') || m.contains('duplicate')) {
+          return 'This registration number is already linked to an account';
+        }
+        return err.message;
+      } catch (err) {
+        return 'Could not create account. Please try again.';
+      }
+    }
+
     if (emailTaken(e)) return 'An account with this email already exists';
     if (users.any((u) => u.regNo == regNo.trim())) {
       return 'This registration number is already linked to an account';
     }
-    if (!PasswordPolicy.ok(password)) return 'Password does not meet the requirements';
     final u = AppUser(
       id: newId('u'),
       name: name.trim(),
@@ -250,11 +400,25 @@ class AppStore extends ChangeNotifier {
   Future<String?> changePassword(String current, String next) async {
     final u = currentUser;
     if (u == null) return 'Not signed in';
+    if (!PasswordPolicy.ok(next)) return 'New password does not meet the requirements';
+    if (current == next) return 'New password must be different';
+    if (isCloud) {
+      try {
+        await SupabaseConfig.client.auth.signInWithPassword(email: u.email, password: current);
+      } on AuthException {
+        return 'Current password is incorrect';
+      }
+      try {
+        await SupabaseConfig.client.auth.updateUser(UserAttributes(password: next));
+        _commit('Changed own password');
+        return null;
+      } on AuthException catch (e) {
+        return e.message;
+      }
+    }
     if (!await PasswordHasher.verifyAsync(current, u.passwordHash)) {
       return 'Current password is incorrect';
     }
-    if (!PasswordPolicy.ok(next)) return 'New password does not meet the requirements';
-    if (current == next) return 'New password must be different';
     u.passwordHash = await PasswordHasher.hashAsync(next);
     _commit('Changed own password');
     return null;
@@ -265,6 +429,15 @@ class AppStore extends ChangeNotifier {
     final u = currentUser;
     if (u == null) return 'Not signed in';
     if (u.role == UserRole.admin) return 'Administrator accounts cannot be self-deleted';
+    if (isCloud) {
+      final err = await _cloud!.deleteOwnAccount(password);
+      if (err != null) return err;
+      await SupabaseConfig.client.auth.signOut();
+      currentUser = null;
+      _clearCloudLists();
+      notifyListeners();
+      return null;
+    }
     if (!await PasswordHasher.verifyAsync(password, u.passwordHash)) return 'Password is incorrect';
     currentUser = null;
     _deleteUserData(u);
@@ -277,6 +450,12 @@ class AppStore extends ChangeNotifier {
 
   Future<void> logout() async {
     currentUser = null;
+    if (isCloud) {
+      await SupabaseConfig.client.auth.signOut();
+      _clearCloudLists();
+      notifyListeners();
+      return;
+    }
     final p = await SharedPreferences.getInstance();
     await p.remove(_sessionKey);
     notifyListeners();
@@ -288,16 +467,16 @@ class AppStore extends ChangeNotifier {
 
   // ---------------------------------------------------------- notifications
   void _notify(String userId, NoticeKind kind, String title, String body, [String? refId]) {
-    notifications.insert(
-        0,
-        AppNotification(
-            id: newId('nt'),
-            userId: userId,
-            kind: kind,
-            title: title,
-            body: body,
-            createdAt: DateTime.now(),
-            refId: refId));
+    final n = AppNotification(
+        id: newId('nt'),
+        userId: userId,
+        kind: kind,
+        title: title,
+        body: body,
+        createdAt: DateTime.now(),
+        refId: refId);
+    notifications.insert(0, n);
+    _syncCloud((c) => c.insertNotification(n));
   }
 
   List<AppNotification> myNotifications() =>
@@ -309,24 +488,29 @@ class AppStore extends ChangeNotifier {
     for (final n in myNotifications()) {
       n.read = true;
     }
+    final uid = currentUser?.id;
+    if (uid != null) _syncCloud((c) => c.markAllNotificationsRead(uid));
     _commit(null);
   }
 
   void markRead(AppNotification n) {
     if (n.userId != currentUser?.id || n.read) return;
     n.read = true;
+    _syncCloud((c) => c.markNotificationRead(n.id));
     _commit(null);
   }
 
   void deleteNotification(AppNotification n) {
     if (n.userId != currentUser?.id) return;
     notifications.remove(n);
+    _syncCloud((c) => c.deleteNotification(n.id));
     _commit(null);
   }
 
   void clearNotifications() {
     final uid = currentUser?.id;
     notifications.removeWhere((n) => n.userId == uid);
+    if (uid != null) _syncCloud((c) => c.clearNotifications(uid));
     _commit(null);
   }
 
@@ -339,6 +523,7 @@ class AppStore extends ChangeNotifier {
     if (u == null) return false;
     final saved = !u.savedEventIds.remove(e.id);
     if (saved) u.savedEventIds.add(e.id);
+    _syncCloud((c) => c.updateSavedEvents(u.id, u.savedEventIds));
     _commit(null);
     return saved;
   }
@@ -473,7 +658,11 @@ class AppStore extends ChangeNotifier {
       flags: flags,
     );
     attendance.add(r);
-    if (!e.registeredIds.contains(u.id)) e.registeredIds.add(u.id);
+    _syncCloud((c) => c.insertAttendance(r));
+    if (!e.registeredIds.contains(u.id)) {
+      e.registeredIds.add(u.id);
+      _syncCloud((c) => c.addRegistration(e.id, u.id));
+    }
     _commit(null);
     return ActionResult(
         true,
@@ -500,6 +689,7 @@ class AppStore extends ChangeNotifier {
     if (stayed < planned * 0.5 && now.isBefore(e.endAt)) {
       r.flags.add('Left early (${stayed.inMinutes < 1 ? '< 1' : stayed.inMinutes} min)');
     }
+    _syncCloud((c) => c.updateAttendance(r));
     _commit(null);
     return ActionResult(true, 'Left at ${_hm(now)} · stayed ${stayed.inMinutes < 1 ? 'under a minute' : _dur(stayed)}', r);
   }
@@ -510,6 +700,7 @@ class AppStore extends ChangeNotifier {
     r.reviewedBy = currentUser?.id;
     r.reviewedAt = DateTime.now();
     r.note = note;
+    _syncCloud((c) => c.updateAttendance(r));
     final u = userById(r.userId);
     _notify(
         r.userId,
@@ -525,7 +716,7 @@ class AppStore extends ChangeNotifier {
   void addManualAttendance(CampusEvent e, AppUser student) {
     _guard(Perm.verifyAttendance(currentUser, e));
     if (recordFor(e.id, student.id) != null) return;
-    attendance.add(AttendanceRecord(
+    final r = AttendanceRecord(
       id: newId('a'),
       eventId: e.id,
       userId: student.id,
@@ -538,24 +729,29 @@ class AppStore extends ChangeNotifier {
       reviewedBy: currentUser?.id,
       reviewedAt: DateTime.now(),
       note: 'Added manually',
-    ));
+    );
+    attendance.add(r);
+    _syncCloud((c) => c.insertAttendance(r));
     _commit('Manually added ${student.name} to ${e.title}');
   }
 
   void updateRecord(AttendanceRecord r) {
     _guard(Perm.isAdmin(currentUser));
+    _syncCloud((c) => c.updateAttendance(r));
     _commit('Edited attendance record ${r.id}');
   }
 
   void deleteRecord(AttendanceRecord r) {
     _guard(Perm.isAdmin(currentUser));
     attendance.remove(r);
+    _syncCloud((c) => c.deleteAttendance(r.id));
     _commit('Deleted attendance record of ${userById(r.userId)?.name} for ${eventById(r.eventId)?.title}');
   }
 
   void clearFlags(AttendanceRecord r) {
     _guard(Perm.isAdmin(currentUser));
     r.flags.clear();
+    _syncCloud((c) => c.updateAttendance(r));
     _commit('Cleared flags on record ${r.id}');
   }
 
@@ -563,6 +759,34 @@ class AppStore extends ChangeNotifier {
   AttendanceRecord? findBySlip(String code) {
     final c = code.trim().toUpperCase().replaceAll(' ', '');
     return attendance.where((r) => r.slipCode == c).firstOrNull;
+  }
+
+  /// Async slip verification that checks cloud Postgres RPC when connected.
+  Future<SlipVerification?> lookupSlip(String code) async {
+    final local = findBySlip(code);
+    if (local != null) {
+      final e = eventById(local.eventId);
+      final u = userById(local.userId);
+      if (e != null && u != null) {
+        return SlipVerification(
+          record: local,
+          studentName: u.name,
+          studentRegNo: u.regNo,
+          eventTitle: e.title,
+          eventStartAt: e.startAt,
+          eventEndAt: e.endAt,
+        );
+      }
+    }
+    if (isCloud) {
+      try {
+        return await _cloud!.verifySlip(code);
+      } catch (err) {
+        debugPrint('Slip verification error: $err');
+        return null;
+      }
+    }
+    return null;
   }
 
   /// Integrity issues the admin should look at.
@@ -632,6 +856,7 @@ class AppStore extends ChangeNotifier {
     final i = events.indexWhere((x) => x.id == e.id);
     if (i == -1) {
       events.add(e);
+      _syncCloud((c) => c.upsertEvent(e));
       final s = societyById(e.societyId);
       for (final m in s?.memberIds ?? const <String>[]) {
         _notify(m, NoticeKind.event, 'New from ${s!.shortName}',
@@ -640,6 +865,7 @@ class AppStore extends ChangeNotifier {
       _commit('Created event "${e.title}"');
     } else {
       events[i] = e;
+      _syncCloud((c) => c.upsertEvent(e));
       _commit('Updated event "${e.title}"');
     }
   }
@@ -647,6 +873,7 @@ class AppStore extends ChangeNotifier {
   void setCheckInOpen(CampusEvent e, bool open) {
     _guard(Perm.manageSociety(currentUser, e.societyId));
     e.checkInOpen = open;
+    _syncCloud((c) => c.setCheckInOpen(e.id, open));
     _commit('${open ? 'Opened' : 'Closed'} check-in for "${e.title}"');
   }
 
@@ -657,6 +884,7 @@ class AppStore extends ChangeNotifier {
     }
     e.status = EventStatus.cancelled;
     e.checkInOpen = false;
+    _syncCloud((c) => c.cancelEvent(e.id));
     _commit('Cancelled event "${e.title}"');
   }
 
@@ -665,6 +893,7 @@ class AppStore extends ChangeNotifier {
     events.remove(e);
     attendance.removeWhere((r) => r.eventId == e.id);
     feedback.removeWhere((f) => f.eventId == e.id);
+    _syncCloud((c) => c.deleteEvent(e.id));
     _commit('Deleted event "${e.title}" and its records');
   }
 
@@ -673,6 +902,7 @@ class AppStore extends ChangeNotifier {
     final uid = currentUser!.id;
     if (e.registeredIds.contains(uid)) {
       e.registeredIds.remove(uid);
+      _syncCloud((c) => c.removeRegistration(e.id, uid));
     } else {
       if (e.status == EventStatus.cancelled) return 'This event was cancelled';
       if (e.isPast(DateTime.now())) return 'This event has already ended';
@@ -680,6 +910,7 @@ class AppStore extends ChangeNotifier {
         return 'This event is full (${e.capacity} seats)';
       }
       e.registeredIds.add(uid);
+      _syncCloud((c) => c.addRegistration(e.id, uid));
     }
     _commit(null);
     return null;
@@ -688,13 +919,15 @@ class AppStore extends ChangeNotifier {
   void submitFeedback(CampusEvent e, int rating, String comment) {
     final uid = currentUser!.id;
     feedback.removeWhere((f) => f.eventId == e.id && f.userId == uid);
-    feedback.add(EventFeedback(
+    final fb = EventFeedback(
         id: newId('fb'),
         eventId: e.id,
         userId: uid,
         rating: rating,
         comment: comment,
-        createdAt: DateTime.now()));
+        createdAt: DateTime.now());
+    feedback.add(fb);
+    _syncCloud((c) => c.upsertFeedback(fb));
     _commit(null);
   }
 
@@ -706,6 +939,7 @@ class AppStore extends ChangeNotifier {
     final uid = currentUser!.id;
     if (s.memberIds.contains(uid) || s.pendingMemberIds.contains(uid)) return;
     s.pendingMemberIds.add(uid);
+    _syncCloud((c) => c.requestJoinSociety(s.id, uid));
     _commit(null);
   }
 
@@ -713,6 +947,7 @@ class AppStore extends ChangeNotifier {
     final uid = currentUser!.id;
     s.memberIds.remove(uid);
     s.pendingMemberIds.remove(uid);
+    _syncCloud((c) => c.removeSocietyMember(s.id, uid));
     _commit(null);
   }
 
@@ -724,13 +959,19 @@ class AppStore extends ChangeNotifier {
             : '${s.shortName} could not accept your request right now.',
         s.id);
     s.pendingMemberIds.remove(uid);
-    if (accept && !s.memberIds.contains(uid)) s.memberIds.add(uid);
+    if (accept && !s.memberIds.contains(uid)) {
+      s.memberIds.add(uid);
+      _syncCloud((c) => c.approveSocietyMember(s.id, uid));
+    } else if (!accept) {
+      _syncCloud((c) => c.removeSocietyMember(s.id, uid));
+    }
     _commit('${accept ? 'Accepted' : 'Declined'} ${userById(uid)?.name} for ${s.shortName}');
   }
 
   void removeMember(Society s, String uid) {
     _guard(Perm.manageSociety(currentUser, s.id));
     s.memberIds.remove(uid);
+    _syncCloud((c) => c.removeSocietyMember(s.id, uid));
     _commit('Removed ${userById(uid)?.name} from ${s.shortName}');
   }
 
@@ -739,9 +980,11 @@ class AppStore extends ChangeNotifier {
     final i = societies.indexWhere((x) => x.id == s.id);
     if (i == -1) {
       societies.add(s);
+      _syncCloud((c) => c.upsertSociety(s));
       _commit('Created society ${s.shortName}');
     } else {
       societies[i] = s;
+      _syncCloud((c) => c.upsertSociety(s));
       _commit('Updated society ${s.shortName}');
     }
     // keep faculty/society-account bindings consistent
@@ -754,6 +997,7 @@ class AppStore extends ChangeNotifier {
   void setSocietyStatus(Society s, SocietyStatus st) {
     _guard(Perm.isAdmin(currentUser));
     s.status = st;
+    _syncCloud((c) => c.setSocietyStatus(s.id, st));
     _commit('${st == SocietyStatus.active ? 'Reactivated' : 'Suspended'} ${s.shortName}');
   }
 
@@ -767,12 +1011,14 @@ class AppStore extends ChangeNotifier {
       if (u.societyId == s.id) u.societyId = null;
     }
     societies.remove(s);
+    _syncCloud((c) => c.deleteSociety(s.id));
     _commit('Deleted society ${s.shortName} with ${evIds.length} events');
   }
 
   // ------------------------------------------------------------- requests
   void submitRequest(SocietyRequest r) {
     requests.add(r);
+    _syncCloud((c) => c.insertRequest(r));
     _commit(null);
   }
 
@@ -789,6 +1035,7 @@ class AppStore extends ChangeNotifier {
     r.status = approve ? RequestStatus.approved : RequestStatus.rejected;
     r.adminNote = note;
     r.publishOnApproval = publish;
+    _syncCloud((c) => c.updateRequest(r));
     if (approve) {
       const palette = [0xFF35577D, 0xFF5B4A8B, 0xFF2F6B4F, 0xFF8A4B2A, 0xFF4A5568, 0xFF6B3A5B];
       final s = Society(
@@ -804,6 +1051,10 @@ class AppStore extends ChangeNotifier {
         memberIds: [r.submittedBy],
       );
       societies.add(s);
+      _syncCloud((c) async {
+        await c.upsertSociety(s);
+        await c.addSocietyMember(s.id, r.submittedBy);
+      });
     }
     _commit('${approve ? 'Approved' : 'Rejected'} society request "${r.name}"'
         '${approve ? (publish ? ' and published it' : ' (kept unpublished)') : ''}');
@@ -812,17 +1063,31 @@ class AppStore extends ChangeNotifier {
   void deleteRequest(SocietyRequest r) {
     _guard(Perm.isAdmin(currentUser));
     requests.remove(r);
+    _syncCloud((c) => c.deleteRequest(r.id));
     _commit('Deleted society request "${r.name}"');
   }
 
   // ---------------------------------------------------------------- users
   /// Admin create/update. [newPassword] is hashed; null keeps the current hash.
-  void saveUser(AppUser u, {String? newPassword}) {
+  Future<void> saveUser(AppUser u, {String? newPassword}) async {
     _guard(Perm.isAdmin(currentUser));
+    final i = users.indexWhere((x) => x.id == u.id);
+    if (isCloud) {
+      if (i == -1) {
+        final newId = await _cloud!.adminCreateUser(u, newPassword ?? '');
+        u.id = newId;
+        users.add(u);
+        _commit('Created ${u.role.label.toLowerCase()} ${u.name}');
+      } else {
+        await _cloud!.adminUpdateUser(u, newPassword: newPassword);
+        users[i] = u;
+        _commit('Updated user ${u.name}${newPassword != null && newPassword.isNotEmpty ? ' (password reset)' : ''}');
+      }
+      return;
+    }
     if (newPassword != null && newPassword.isNotEmpty) {
       u.passwordHash = PasswordHasher.hash(newPassword);
     }
-    final i = users.indexWhere((x) => x.id == u.id);
     if (i == -1) {
       users.add(u);
       _commit('Created ${u.role.label.toLowerCase()} ${u.name}');
@@ -832,16 +1097,39 @@ class AppStore extends ChangeNotifier {
     }
   }
 
-  void setUserActive(AppUser u, bool active) {
+  Future<void> setUserActive(AppUser u, bool active) async {
     _guard(Perm.isAdmin(currentUser));
     if (u.id == currentUser?.id) throw PermissionDenied('You cannot deactivate your own account');
+    if (isCloud) {
+      final updated = AppUser(
+        id: u.id,
+        name: u.name,
+        email: u.email,
+        passwordHash: u.passwordHash,
+        role: u.role,
+        regNo: u.regNo,
+        department: u.department,
+        societyId: u.societyId,
+        active: active,
+        createdAt: u.createdAt,
+        savedEventIds: u.savedEventIds,
+      );
+      await _cloud!.adminUpdateUser(updated);
+    }
     u.active = active;
     _commit('${active ? 'Activated' : 'Deactivated'} ${u.name}');
   }
 
-  void deleteUser(AppUser u) {
+  Future<void> deleteUser(AppUser u) {
     _guard(Perm.isAdmin(currentUser));
     if (u.id == currentUser?.id) throw PermissionDenied('You cannot delete your own account here');
+    return _deleteUserImpl(u);
+  }
+
+  Future<void> _deleteUserImpl(AppUser u) async {
+    if (isCloud) {
+      await _cloud!.adminDeleteUser(u.id);
+    }
     _deleteUserData(u);
     _commit('Deleted user ${u.name}');
   }
@@ -875,18 +1163,21 @@ class AppStore extends ChangeNotifier {
     } else {
       lostItems[idx] = i;
     }
+    _syncCloud((c) => c.upsertLostItem(i));
     _commit(currentUser?.role == UserRole.admin ? 'Saved lost & found post "${i.title}"' : null);
   }
 
   void setLostStatus(LostItem i, LostStatus s) {
     _guard(Perm.editLost(currentUser, i));
     i.status = s;
+    _syncCloud((c) => c.setLostStatus(i.id, s));
     _commit(null);
   }
 
   void deleteLostItem(LostItem i) {
     _guard(Perm.editLost(currentUser, i));
     lostItems.remove(i);
+    _syncCloud((c) => c.deleteLostItem(i.id));
     _commit('Deleted lost & found post "${i.title}"');
   }
 
@@ -899,12 +1190,14 @@ class AppStore extends ChangeNotifier {
     } else {
       announcements[idx] = a;
     }
+    _syncCloud((c) => c.upsertAnnouncement(a));
     _commit('Posted announcement "${a.title}"');
   }
 
   void deleteAnnouncement(Announcement a) {
     _guard(Perm.postAnnouncement(currentUser, a.societyId));
     announcements.remove(a);
+    _syncCloud((c) => c.deleteAnnouncement(a.id));
     _commit('Deleted announcement "${a.title}"');
   }
 

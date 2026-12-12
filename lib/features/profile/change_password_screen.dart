@@ -19,6 +19,7 @@ class _ChangePasswordScreenState extends State<ChangePasswordScreen> {
   final _new = TextEditingController();
   final _rep = TextEditingController();
   String? _error;
+  bool _busy = false;
 
   @override
   void initState() {
@@ -35,11 +36,18 @@ class _ChangePasswordScreenState extends State<ChangePasswordScreen> {
   }
 
   Future<void> _save() async {
-    if (!_form.currentState!.validate()) return;
+    if (!_form.currentState!.validate() || _busy) return;
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
     final err = await context.read<AppStore>().changePassword(_cur.text, _new.text);
     if (!mounted) return;
     if (err != null) {
-      setState(() => _error = err);
+      setState(() {
+        _error = err;
+        _busy = false;
+      });
       return;
     }
     toast(context, 'Password updated');
@@ -55,7 +63,7 @@ class _ChangePasswordScreenState extends State<ChangePasswordScreen> {
         child: ListView(padding: const EdgeInsets.fromLTRB(20, 0, 20, 40), children: [
           const Headline('Change\n', 'password', size: 28),
           const SizedBox(height: 8),
-          Text('Passwords are stored as salted PBKDF2 hashes, never as plain text.', style: AppText.body),
+          Text('Your credentials are managed and encrypted by Supabase Authentication.', style: AppText.body),
           const FieldLabel('Current password'),
           TextFormField(
             controller: _cur,
@@ -77,7 +85,10 @@ class _ChangePasswordScreenState extends State<ChangePasswordScreen> {
             Text(_error!, style: AppText.small.copyWith(color: AppColors.danger)),
           ],
           const SizedBox(height: 24),
-          FilledButton(onPressed: _save, child: const Text('Update password')),
+          FilledButton(
+            onPressed: _busy ? null : _save,
+            child: Text(_busy ? 'Updating…' : 'Update password'),
+          ),
         ]),
       ),
     );

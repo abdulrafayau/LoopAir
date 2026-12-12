@@ -5,8 +5,9 @@ import 'package:provider/provider.dart';
 import 'core/theme.dart';
 import 'data/app_store.dart';
 import 'features/splash/splash_screen.dart';
+import 'services/supabase_config.dart';
 
-void main() {
+Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   SystemChrome.setSystemUIOverlayStyle(const SystemUiOverlayStyle(
     statusBarColor: Colors.transparent,
@@ -14,6 +15,7 @@ void main() {
     systemNavigationBarColor: Colors.white,
     systemNavigationBarIconBrightness: Brightness.dark,
   ));
+  await SupabaseConfig.init();
   runApp(
     ChangeNotifierProvider(
       create: (_) => AppStore()..load(),
