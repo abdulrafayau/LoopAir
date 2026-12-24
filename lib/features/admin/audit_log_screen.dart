@@ -21,14 +21,14 @@ class AuditLogScreen extends StatelessWidget {
         ),
         Padding(
           padding: AppSpace.page,
-          child: GroupCard(children: [
-            for (final a in store.audit)
-              ListRow(
+          child: PagedGroupCard(
+            items: store.audit,
+            row: (a) => ListRow(
                 leading: UserAvatar(store.userById(a.actorId), size: 34),
                 title: a.action,
                 subtitle: '${store.userById(a.actorId)?.name ?? a.actorId} · ${Fmt.full(a.at)}',
               ),
-          ]),
+          ),
         ),
       ]),
     );

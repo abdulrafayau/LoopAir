@@ -101,9 +101,9 @@ class _AdminUsersScreenState extends State<AdminUsersScreen> {
         if (list.isNotEmpty)
           Padding(
             padding: AppSpace.page,
-            child: GroupCard(children: [
-              for (final u in list)
-                ListRow(
+            child: PagedGroupCard(
+              items: list,
+              row: (u) => ListRow(
                   leading: Opacity(opacity: u.active ? 1 : 0.4, child: UserAvatar(u, size: 40)),
                   title: u.name,
                   subtitle: '${u.email}\n${u.role.label}${u.societyId != null ? ' · ${store.societyById(u.societyId)?.shortName ?? ''}' : ''}',
@@ -111,7 +111,7 @@ class _AdminUsersScreenState extends State<AdminUsersScreen> {
                   showChevron: u.active,
                   onTap: () => push(context, UserFormScreen(existing: u)),
                 ),
-            ]),
+            ),
           ),
       ]),
     );

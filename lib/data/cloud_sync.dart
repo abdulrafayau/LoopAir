@@ -149,7 +149,13 @@ class CloudSync {
   }
 
   Future<CloudSnapshot> fetchAll({required bool isAdmin, bool isStudent = false}) async {
-    final results = await Future.wait<List<Map<String, dynamic>>>([
+    // Everything goes out at once: on campus Wi-Fi or mobile data the wait is
+    // the round trips, not the size.
+    final extras = Future.wait<Object>([
+      isStudent ? Future.value(const <String, String>{}) : _eventSecrets(),
+      _ads(),
+    ]);
+    final all = Future.wait<List<Map<String, dynamic>>>([
       _all('profiles', 'created_at', 'id'),
       _all('societies', 'short_name', 'id'),
       _all('society_members', 'society_id', 'user_id'),
@@ -163,8 +169,11 @@ class CloudSync {
       _db.from('notifications').select().order('created_at', ascending: false).limit(300),
       if (isAdmin) _db.from('audit_entries').select().order('at', ascending: false).limit(400),
     ]);
-    final secrets = isStudent ? const <String, String>{} : await _eventSecrets();
-    final ads = await _ads();
+    // waiting for both together, so a failure of either is never left unhandled
+    final [results as List<List<Map<String, dynamic>>>, more as List<Object>] =
+        await Future.wait<Object>([all, extras]);
+    final secrets = more[0] as Map<String, String>;
+    final ads = more[1] as List<Ad>;
 
     final profilesRaw = results[0];
     final societiesRaw = results[1];
@@ -348,9 +357,10 @@ class CloudSync {
 
   CloudWrite deleteEvent(String eventId) => CloudWrite.delete('events', {'id': eventId});
 
-  CloudWrite addRegistration(String eventId, String userId) => CloudWrite.upsert(
-      'event_registrations', {'event_id': eventId, 'user_id': userId},
-      onConflict: 'event_id,user_id');
+  // A plain insert: an upsert also needs the right to update, which students
+  // may not have on these tables. "Already there" is not treated as an error.
+  CloudWrite addRegistration(String eventId, String userId) =>
+      CloudWrite.insert('event_registrations', {'event_id': eventId, 'user_id': userId});
 
   CloudWrite removeRegistration(String eventId, String userId) =>
       CloudWrite.delete('event_registrations', {'event_id': eventId, 'user_id': userId});
@@ -368,9 +378,8 @@ class CloudSync {
   CloudWrite upsertFeedback(EventFeedback f) =>
       CloudWrite.upsert('event_feedback', feedbackToRow(f), onConflict: 'event_id,user_id');
 
-  CloudWrite requestJoinSociety(String societyId, String userId) => CloudWrite.upsert(
-      'society_members', {'society_id': societyId, 'user_id': userId, 'status': 'pending'},
-      onConflict: 'society_id,user_id');
+  CloudWrite requestJoinSociety(String societyId, String userId) => CloudWrite.insert(
+      'society_members', {'society_id': societyId, 'user_id': userId, 'status': 'pending'});
 
   CloudWrite approveSocietyMember(String societyId, String userId) => CloudWrite.update(
       'society_members', {'status': 'member'}, {'society_id': societyId, 'user_id': userId});

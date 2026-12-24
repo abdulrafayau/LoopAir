@@ -89,9 +89,9 @@ class _MembersScreenState extends State<MembersScreen> {
         if (members.isNotEmpty)
           Padding(
             padding: AppSpace.page,
-            child: GroupCard(children: [
-              for (final u in members)
-                ListRow(
+            child: PagedGroupCard(
+              items: members,
+              row: (u) => ListRow(
                   leading: UserAvatar(u, size: 38),
                   title: u.name,
                   subtitle: '${u.regNo ?? 'No reg. no.'} · '
@@ -109,7 +109,7 @@ class _MembersScreenState extends State<MembersScreen> {
                     itemBuilder: (_) => const [PopupMenuItem(value: 'rm', child: Text('Remove member'))],
                   ),
                 ),
-            ]),
+            ),
           ),
       ]),
     );

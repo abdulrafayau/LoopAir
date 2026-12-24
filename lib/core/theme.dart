@@ -9,7 +9,7 @@ double withText(BuildContext context, double height) {
   return f <= 1 ? height : height * f;
 }
 
-const appVersion = '1.5.2';
+const appVersion = '1.5.4';
 
 /// LoopAir design tokens, in a light and a dark version.
 ///

@@ -219,6 +219,21 @@ try {
   await allow('member marks a meeting', 'a', att('m2','meet','a',{m:'marked'}), r => r.rows[0].status === 'pending');
   await allow('seminars stay open to everyone', 'a', `insert into event_registrations values ('live2','${U('a')}') on conflict do nothing`, r => true);
 
+  // ---- registering when the table has no privilege or policy of its own (08)
+  const upsert = `insert into event_registrations values ('live2','${U(1)}') on conflict (event_id,user_id) do update set event_id=excluded.event_id, user_id=excluded.user_id`;
+  await db.exec(`delete from event_registrations where event_id='live2'; revoke update on event_registrations from authenticated`);
+  await deny('app 1.5.2 registers without the update privilege', 1, upsert);
+  await allow('app 1.5.3 registers without the update privilege', 1, `insert into event_registrations values ('live2','${U(1)}')`);
+  await db.exec(`delete from event_registrations where event_id='live2'; revoke all on event_registrations from authenticated; drop policy open on event_registrations`);
+  await deny('no policy at all: refused', 1, upsert);
+  await db.exec(await get('08_registrations.sql')); await db.exec(await get('08_registrations.sql')); say(true, 'registration script runs twice');
+  await allow('student registers', 1, upsert);
+  await allow('registering again is harmless', 1, upsert);
+  await deny('still cannot register a friend', 1, `insert into event_registrations values ('live2','${U(2)}')`);
+  await deny('cannot cancel for a friend', 2, `delete from event_registrations where event_id='live2'`);
+  await allow('student cancels', 1, `delete from event_registrations where event_id='live2'`);
+  await allow('student registers with a plain insert', 1, `insert into event_registrations values ('live2','${U(1)}')`);
+
   // ---- the official society list (07)
   await db.exec(`insert into societies (id,name,short_name,account_user_id) values
       ('s_seerah','Seerah & Islamic Society','SIS','${U(5)}'), ('s_im','AU Islamic Society (Main Campus)','Islamic Main',null),

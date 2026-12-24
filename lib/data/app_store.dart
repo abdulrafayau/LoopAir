@@ -136,13 +136,15 @@ class AppStore extends ChangeNotifier {
       try {
         await c.execute(w).timeout(const Duration(seconds: 15));
         offline = false;
+        _failures = 0;
       } on PostgrestException catch (e) {
         if (_isTransient(e)) {
           _scheduleRetry();
           break;
         }
         // A replayed insert that already reached the server is not an error.
-        final replay = e.code == '23505' && w.op == WriteOp.insert && e.message.contains('pkey');
+        final link = w.table == 'event_registrations' || w.table == 'society_members';
+        final replay = e.code == '23505' && w.op == WriteOp.insert && (link || e.message.contains('pkey'));
         if (!replay) {
           debugPrint('Refused ${w.op.name} on ${w.table}: ${e.code} ${e.message}');
           if (!w.background && !_disposed) {
@@ -179,6 +181,9 @@ class AppStore extends ChangeNotifier {
 
   static String _friendly(PostgrestException e) => switch (e.code) {
         'P0001' => e.message, // raised by our own database checks
+        // our own checks explain themselves; Postgres' wording means nothing to a user
+        '42501' when !e.message.contains('permission denied') && !e.message.contains('row-level security') =>
+          e.message,
         '42501' => 'The server did not allow that change',
         '23505' => 'That already exists on the server',
         '23503' => 'That item was removed by someone else',
@@ -187,9 +192,18 @@ class AppStore extends ChangeNotifier {
         _ => 'The server did not save this: ${e.message}',
       };
 
+  int _failures = 0;
+  bool _background = false;
+
+  static Duration retryDelay(int failures) =>
+      Duration(seconds: min(60, 3 * (1 << min(failures, 5))));
+
   void _scheduleRetry() {
     _retry?.cancel();
-    if (!_disposed) _retry = Timer(const Duration(seconds: 12), () => unawaited(refresh()));
+    if (_disposed || (_background && _outbox.isEmpty)) return;
+    // Quick at first (a lift, a dead spot), then slower so a long outage does
+    // not drain the battery: 3, 6, 12, 24, 48, 60, 60 ... seconds.
+    _retry = Timer(retryDelay(_failures++), () => unawaited(refresh()));
   }
 
   /// Waits until the server has answered for everything changed so far.
@@ -228,12 +242,14 @@ class AppStore extends ChangeNotifier {
         break;
       }
       offline = false;
+      _failures = 0;
       lastSyncedAt = DateTime.now();
       _saveCache();
       notifyListeners();
       return true;
     } on AuthRetryableFetchException {
       offline = true;
+      _scheduleRetry();
       notifyListeners();
       return false;
     } on AuthException {
@@ -242,6 +258,7 @@ class AppStore extends ChangeNotifier {
     } catch (e) {
       debugPrint('Refresh failed: $e');
       offline = e is! PostgrestException;
+      if (offline) _scheduleRetry();
       notifyListeners();
       return false;
     }
@@ -257,6 +274,23 @@ class AppStore extends ChangeNotifier {
     if (_cloud == null || _disposed) return;
     unawaited(Clock.sync(SupabaseConfig.url, SupabaseConfig.publishableKey));
     _autoRefresh = Timer.periodic(refreshEvery, (_) => unawaited(refresh()));
+  }
+
+  /// The app went to the background: stop asking for news nobody is looking at.
+  /// Changes still waiting to be sent keep their retry.
+  void pauseSync() {
+    _background = true;
+    _autoRefresh?.cancel();
+    if (_outbox.isEmpty) _retry?.cancel();
+  }
+
+  /// Back on screen: catch up now and keep going.
+  Future<void> resumeSync() async {
+    _background = false;
+    if (_cloud == null || currentUser == null) return;
+    _failures = 0;
+    _startSync();
+    await refresh();
   }
 
   void _stopSync() {
@@ -291,12 +325,30 @@ class AppStore extends ChangeNotifier {
   Future<CloudSnapshot?> _fetch(String uid) async {
     final c = _cloud!;
     const limit = Duration(seconds: 25);
-    final profile = await c.fetchProfile(uid).timeout(limit);
-    if (profile == null || !profile.active) return null;
-    final snap = await c
-        .fetchAll(
-            isAdmin: profile.role == UserRole.admin, isStudent: profile.role == UserRole.student)
+    Future<CloudSnapshot> all(UserRole role) => c
+        .fetchAll(isAdmin: role == UserRole.admin, isStudent: role == UserRole.student)
         .timeout(limit);
+    // The role is almost always the one already known, so ask for everything in
+    // the same trip and only ask again if an admin changed the role meanwhile.
+    final known = currentUser?.id == uid ? currentUser!.role : null;
+    AppUser? profile;
+    CloudSnapshot? snap;
+    if (known == null) {
+      profile = await c.fetchProfile(uid).timeout(limit);
+    } else {
+      await Future.wait<void>([
+        c.fetchProfile(uid).timeout(limit).then((p) => profile = p),
+        all(known).then((x) => snap = x),
+      ]);
+    }
+    final me = profile;
+    if (me == null || !me.active) return null;
+    if (snap == null || me.role != known) snap = await all(me.role);
+    return _withMe(snap!, me);
+  }
+
+  static CloudSnapshot _withMe(CloudSnapshot snap, AppUser profile) {
+    final uid = profile.id;
     if (!snap.users.any((u) => u.id == uid)) snap.users.add(profile);
     return snap;
   }
@@ -1213,9 +1265,13 @@ class AppStore extends ChangeNotifier {
   }
 
   // --------------------------------------------------------------- lookups
-  AppUser? userById(String? id) => users.where((u) => u.id == id).firstOrNull;
-  Society? societyById(String? id) => societies.where((s) => s.id == id).firstOrNull;
-  CampusEvent? eventById(String? id) => events.where((e) => e.id == id).firstOrNull;
+  final _users = _Index<AppUser>((u) => u.id);
+  final _societies = _Index<Society>((s) => s.id);
+  final _events = _Index<CampusEvent>((e) => e.id);
+
+  AppUser? userById(String? id) => _users.find(users, id);
+  Society? societyById(String? id) => _societies.find(societies, id);
+  CampusEvent? eventById(String? id) => _events.find(events, id);
   AttendanceRecord? recordById(String id) => attendance.where((r) => r.id == id).firstOrNull;
 
   List<Society> get activeSocieties =>
@@ -2214,4 +2270,34 @@ class AppStore extends ChangeNotifier {
       '${t.hour % 12 == 0 ? 12 : t.hour % 12}:${t.minute.toString().padLeft(2, '0')} ${t.hour < 12 ? 'AM' : 'PM'}';
   static String _dur(Duration d) =>
       d.inHours > 0 ? '${d.inHours} h ${d.inMinutes % 60} min' : '${d.inMinutes} min';
+}
+
+/// Finds an item by id without walking the whole list each time. Screens look
+/// people and events up once per row, which was slow for a long list.
+///
+/// The lists are changed in place all over the store, so a remembered position
+/// is only a hint: it is checked before use, and rebuilt when it is wrong.
+class _Index<T> {
+  final String Function(T) idOf;
+  _Index(this.idOf);
+
+  Map<String, int> _at = const {};
+  List<T>? _list;
+  int _length = -1;
+
+  T? find(List<T> list, String? id) {
+    if (id == null) return null;
+    final i = identical(list, _list) ? _at[id] : null;
+    if (i != null && i < list.length && idOf(list[i]) == id) return list[i];
+    // Same list, same length, id unknown: it could only be here if an item was
+    // swapped for another, so look before saying no.
+    if (identical(list, _list) && list.length == _length && i == null) {
+      return list.where((x) => idOf(x) == id).firstOrNull;
+    }
+    _list = list;
+    _length = list.length;
+    _at = {for (var n = list.length - 1; n >= 0; n--) idOf(list[n]): n};
+    final n = _at[id];
+    return n == null ? null : list[n];
+  }
 }

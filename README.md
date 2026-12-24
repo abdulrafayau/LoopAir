@@ -2,7 +2,7 @@
 
 Campus attendance and society management for Air University, built with Flutter (Android, iOS, web).
 
-Current version: **1.5.2**. Created by **Abdul Rafay, Sinan M Shoaib and Abdul Sattar**.
+Current version: **1.5.4**. Created by **Abdul Rafay, Sinan M Shoaib and Abdul Sattar**.
 
 - Project report: [PDF](docs/LoopAir_Project_Report.pdf), [Word](docs/LoopAir_Project_Report.docx)
 - Sample logins for the demo build: [docs/DEMO_ACCOUNTS.md](docs/DEMO_ACCOUNTS.md)
@@ -64,6 +64,7 @@ Supabase: email sign-in, Postgres, and two edge functions (`admin-users`, `delet
 - `supabase/06_ads_and_rules.sql` (1.4.0) adds the admin's ads, event updates on the notice board, and makes society meetings members-only. Run `04_guardian_keys.sql` again first so unlinked focal persons and society accounts can use a guardian key.
 - `supabase/07_official_societies.sql` (1.5.0) makes the registered societies exactly the 45 on the official DSA list. The six early sample societies that are not on it are merged into the official one they stand for (events, members, notices and posts move across), and AUCIS and the Google club get their official names. Safe to run twice.
 - **Societies and their accounts.** An administrator opens Manage > Set up all societies. It adds the official list (`lib/data/society_catalog.dart`) and makes one login for each society without an account. The passwords are shown once and can be exported as CSV.
+- `supabase/08_registrations.sql` (1.5.3) gives students the right to register for events and cancel. Run it if the Register button says "The server did not allow that change".
 - `supabase/04_guardian_keys.sql` adds guardian keys. Run it after `02_hardening.sql`. A society without a focal person has one key, visible to its society account and the administrator. A society without an account has another, visible to the administrator only. A key works once and is replaced after 24 hours. The holder enters it under Create an account.
 - After `02_hardening.sql`, students' phones never receive an event's check-in secret. The server checks each scanned code.
 - Database tests: serve `supabase/` over HTTP with the files of `supabase/tests/` beside the scripts and open `index.html`. They run on a throwaway Postgres in the browser.
@@ -81,17 +82,18 @@ Supabase: email sign-in, Postgres, and two edge functions (`admin-users`, `delet
 flutter pub get
 flutter run                                        # real backend
 flutter run --dart-define=LOOPAIR_DEMO=true        # sample data on the device, no network
-flutter test                                       # 94 tests
+flutter test                                       # 102 tests
 ```
 
 The demo build shows one-tap sample accounts on the login screen. They exist only in that build's local data and are listed in `docs/DEMO_ACCOUNTS.md`. Do not reuse those passwords on the live server.
 
 ## Tests
 
-| What | How | Result on 1.5.2 |
+| What | How | Result on 1.5.4 |
 |---|---|---|
-| App rules, screens, full event day, offline queue, security, contrast | `flutter test` | 94 passed |
-| Database rules, by role | open `index.html` as described under Backend | 161 passed |
+| App rules, screens, full event day, offline queue, security, contrast | `flutter test` | 102 passed |
+| Database rules, by role | open `index.html` as described under Backend | 171 passed |
+| Every change the app sends, as each role, on the live database | paste `supabase/tests/live_write_check.sql` in the SQL editor (it undoes itself) | 48 of 48 right |
 
 Camera scanning and indoor GPS can only be checked on real phones.
 

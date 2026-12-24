@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:loopair/data/app_store.dart';
+import 'package:loopair/data/cloud_sync.dart';
 import 'package:loopair/data/models.dart';
 import 'package:loopair/services/security.dart';
 import 'package:loopair/services/location_service.dart';
@@ -16,6 +17,7 @@ class FakeServer {
   bool online = true;
   String password = 'Right-pass1';
   final log = <String>[];
+  final noUpdate = <String>{};
   final tables = <String, List<Map<String, dynamic>>>{};
 
   /// Return a Postgres error for a write, or null to accept it.
@@ -73,7 +75,13 @@ class FakeServer {
   bool rpcAccounts = false;
   int? failAdminAt;
 
+  /// How long every answer takes, to see what waits for what.
+  Duration lag = Duration.zero;
+  int reads = 0;
+
   Future<http.Response> _handle(http.Request req) async {
+    if (req.method == 'GET') reads++;
+    if (lag > Duration.zero) await Future<void>.delayed(lag);
     _req = req;
     if (!online) throw http.ClientException('No internet', req.url);
     final path = req.url.path;
@@ -156,6 +164,10 @@ class FakeServer {
       return _json(page);
     }
     final row = req.body.isEmpty ? null : Map<String, dynamic>.from(jsonDecode(req.body) as Map);
+    // Postgres wants the UPDATE right for "insert or update", even on a new row
+    if (noUpdate.contains(table) && (req.headers['prefer'] ?? '').contains('merge-duplicates')) {
+      return _json({'code': '42501', 'message': 'permission denied for table $table'}, 403);
+    }
     final no = refuse?.call(req.method, table, row);
     if (no != null) return _json(no, 400);
     log.add('${req.method} $table');
@@ -228,6 +240,76 @@ void main() {
     store.dispose();
   });
 
+  test('a refresh asks for everything in one trip', () async {
+    final s = FakeServer();
+    final store = await signedIn(s);
+    s.lag = const Duration(milliseconds: 300);
+    final t = Stopwatch()..start();
+    expect(await store.refresh(), isTrue);
+    // one after the other this took four trips (1200 ms)
+    expect(t.elapsedMilliseconds, lessThan(600));
+    store.dispose();
+  });
+
+  test('a role changed by the admin is picked up by the next refresh', () async {
+    final s = FakeServer();
+    final store = await signedIn(s);
+    expect(store.events.single.secret, isEmpty);
+    s.tables['profiles']!.first.addAll({'role': 'faculty', 'society_id': 's1'});
+    expect(await store.refresh(), isTrue);
+    expect(store.currentUser!.role, UserRole.faculty);
+    expect(store.events.single.secret, 'topsecret');
+    store.dispose();
+  });
+
+  test('a lost connection is retried on its own, quickly at first', () async {
+    expect([for (var i = 0; i < 7; i++) AppStore.retryDelay(i).inSeconds], [3, 6, 12, 24, 48, 60, 60]);
+    final s = FakeServer();
+    final store = await signedIn(s);
+    s.online = false;
+    expect(await store.refresh(), isFalse);
+    expect(store.offline, isTrue);
+    s.online = true;
+    await Future<void>.delayed(const Duration(milliseconds: 3600));
+    expect(store.offline, isFalse);
+    store.dispose();
+  });
+
+  test('nothing is fetched in the background, and coming back catches up', () async {
+    final s = FakeServer();
+    final store = await signedIn(s);
+    store.pauseSync();
+    s.online = false;
+    await store.refresh();
+    s.online = true;
+    s.reads = 0;
+    await Future<void>.delayed(const Duration(milliseconds: 3600));
+    expect(s.reads, 0);
+    s.tables['events']!.single['title'] = 'New talk';
+    await store.resumeSync();
+    expect(store.events.single.title, 'New talk');
+    expect(store.offline, isFalse);
+    store.dispose();
+  });
+
+  test('lookups by id follow every kind of change to the lists', () async {
+    final s = FakeServer();
+    final store = await signedIn(s);
+    final a = store.events.single;
+    expect(store.eventById('ev1'), same(a));
+    final b = CloudSync.eventFromRow({...s.tables['events']!.single, 'id': 'ev2'}, null);
+    store.events.add(b);
+    expect(store.eventById('ev2'), same(b));
+    store.events.removeAt(0);
+    expect(store.eventById('ev1'), isNull);
+    expect(store.eventById('ev2'), same(b));
+    store.events[0] = a;
+    expect(store.eventById('ev1'), same(a));
+    expect(store.eventById('ev2'), isNull);
+    expect(store.eventById(null), isNull);
+    store.dispose();
+  });
+
   test('a change the server refuses is undone and explained', () async {
     final s = FakeServer();
     final store = await signedIn(s);
@@ -238,6 +320,38 @@ void main() {
     await store.refresh();
     expect(store.attendance, isEmpty);
     expect(store.pendingWrites, 0);
+    store.dispose();
+  });
+
+  test('a student registers, joins and cancels without the right to update those tables', () async {
+    final s = FakeServer()..noUpdate.addAll(['event_registrations', 'society_members']);
+    final store = await signedIn(s);
+    expect(store.toggleRegistration(store.events.single), isNull);
+    expect(await store.confirmSaved(), isNull);
+    expect(s.tables['event_registrations'], hasLength(1));
+    store.requestJoin(store.societies.single);
+    expect(await store.confirmSaved(), isNull);
+    expect(s.tables['society_members']!.single['status'], 'pending');
+    expect(store.toggleRegistration(store.events.single), isNull);
+    expect(await store.confirmSaved(), isNull);
+    expect(s.tables['event_registrations'], isEmpty);
+    store.dispose();
+  });
+
+  test('being registered already is fine, and our own refusals are shown in words', () async {
+    final s = FakeServer();
+    final store = await signedIn(s);
+    s.refuse = (m, t, r) => {'code': '23505', 'message': 'duplicate key value violates "event_registrations_uq"'};
+    store.toggleRegistration(store.events.single);
+    expect(await store.confirmSaved(), isNull);
+    await store.refresh();
+    s.refuse = (m, t, r) => {'code': '42501', 'message': 'Only members of this society can take part.'};
+    store.toggleRegistration(store.events.single);
+    expect(await store.confirmSaved(), 'Only members of this society can take part.');
+    await store.refresh();
+    s.refuse = (m, t, r) => {'code': '42501', 'message': 'permission denied for table event_registrations'};
+    store.toggleRegistration(store.events.single);
+    expect(await store.confirmSaved(), 'The server did not allow that change');
     store.dispose();
   });
 

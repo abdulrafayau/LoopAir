@@ -81,7 +81,8 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) unawaited(_store.refresh());
+    if (state == AppLifecycleState.resumed) unawaited(_store.resumeSync());
+    if (state == AppLifecycleState.paused) _store.pauseSync();
   }
 
   void _onStore() => unawaited(Reminders.sync(_store));

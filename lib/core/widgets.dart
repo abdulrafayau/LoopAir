@@ -534,6 +534,38 @@ class GroupCard extends StatelessWidget {
   }
 }
 
+/// A [GroupCard] for lists that can grow to thousands of rows. It builds one
+/// page at a time, so opening the screen stays quick.
+class PagedGroupCard<T> extends StatefulWidget {
+  final List<T> items;
+  final Widget Function(T) row;
+  static const page = 40;
+  const PagedGroupCard({super.key, required this.items, required this.row});
+
+  @override
+  State<PagedGroupCard<T>> createState() => _PagedGroupCardState<T>();
+}
+
+class _PagedGroupCardState<T> extends State<PagedGroupCard<T>> {
+  int _shown = PagedGroupCard.page;
+
+  @override
+  Widget build(BuildContext context) {
+    final left = widget.items.length - _shown;
+    return GroupCard(children: [
+      for (final i in widget.items.take(_shown)) widget.row(i),
+      if (left > 0)
+        SizedBox(
+          width: double.infinity,
+          child: TextButton(
+            onPressed: () => setState(() => _shown += PagedGroupCard.page),
+            child: Text('Show more ($left left)'),
+          ),
+        ),
+    ]);
+  }
+}
+
 // ---------------------------------------------------------------- helpers
 /// Feedback pill that drops in from the top of the screen (MC Lab style).
 void toast(BuildContext context, String msg, {bool error = false, IconData? icon}) {
