@@ -1,0 +1,244 @@
+<!doctype html><meta charset="utf-8"><title>LoopAir database tests</title><pre id="o">running…</pre>
+<script type="module">
+import { PGlite } from 'https://cdn.jsdelivr.net/npm/@electric-sql/pglite@0.3.15/dist/index.js';
+import { pgcrypto } from 'https://cdn.jsdelivr.net/npm/@electric-sql/pglite@0.3.15/dist/contrib/pgcrypto.js';
+const out = [], U = n => `00000000-0000-0000-0000-00000000000${n}`;
+const get = f => fetch(f, {cache: 'no-store'}).then(r => r.text());
+let bad = 0;
+const db = new PGlite({ extensions: { pgcrypto } });
+const as = async (n, sql) => { await db.exec('begin'); try {
+    await db.query(`select set_config('test.uid', $1, true)`, [n ? U(n) : '']);
+    if (n) await db.exec('set local role authenticated');
+    const r = await db.query(sql); await db.exec('commit'); return r;
+  } catch (e) { await db.exec('rollback'); throw e; } };
+const say = (ok, name, why) => { if (!ok) bad++; out.push(`${ok ? 'PASS' : 'FAIL'}  ${name}${why ? '  [' + why + ']' : ''}`); };
+const allow = async (name, n, sql, check) => { try { const r = await as(n, sql); const k = check ? check(r) : (r.affectedRows > 0);
+    say(k, name, k ? '' : JSON.stringify(r.rows) + ' rows=' + r.affectedRows); } catch (e) { say(false, name, e.message); } };
+// refused = an error, or no row touched
+const deny = async (name, n, sql) => { try { const r = await as(n, sql); say(!r.affectedRows, name, r.affectedRows ? 'went through' : 'no row touched'); }
+  catch (e) { say(true, name, e.message); } };
+const att = (id, ev, n, o = {}) => `insert into attendance_records (id,event_id,user_id,check_in_at,check_in_loc,check_in_method,status,flags,reviewed_by${o.tok ? ',check_in_token' : ''})
+  values ('${id}','${ev}','${U(n)}',now() - interval '${o.ago || '0'}','${o.loc || '{"lat":33.7,"lng":73.0}'}','${o.m || 'app'}','${o.st || 'recorded'}','{}',${o.rev ? `'${U(o.rev)}'` : 'null'}${o.tok ? `,${o.tok}` : ''}) returning *`;
+try {
+  await db.exec(await get('mock_schema.sql'));
+  await db.exec(await get('02_hardening.sql'));
+  await db.exec(await get('02_hardening.sql')); say(true, 'script runs twice');
+  const sec = (await db.query(`select secret from event_secrets where event_id='live'`)).rows[0].secret;
+  say(sec.length === 32 && sec !== 'oldsecret', 'old secrets replaced');
+  const codes = (await db.query(`select loopair_private.check_in_code('e1','secretkey',89000000) a, loopair_private.check_in_code('ev_x9','0123456789abcdef',90210345) b`)).rows[0];
+  out.push('CODES ' + JSON.stringify(codes));
+  const code = async (ago = 0) => `'${(await db.query(`select loopair_private.check_in_code('live',$1,floor(extract(epoch from now())/20)::bigint - ${ago}) c`, [sec])).rows[0].c}'`;
+
+  await allow('student sees events without secrets', 1, `select secret from events`, r => r.rows.length === 4 && r.rows.every(x => x.secret === ''));
+  await allow('student cannot read event_secrets', 1, `select * from event_secrets`, r => r.rows.length === 0);
+  await allow('focal person reads own secrets', 3, `select * from event_secrets`, r => r.rows.length === 4);
+  await allow('other faculty reads none', 4, `select * from event_secrets`, r => r.rows.length === 0);
+  await deny('student becomes admin', 1, `update profiles set role='admin' where id='${U(1)}'`);
+  await deny('student joins society as account', 1, `update profiles set society_id='s1' where id='${U(1)}'`);
+  await allow('student saves an event', 1, `update profiles set saved_event_ids='{live}' where id='${U(1)}'`);
+  await deny('student edits another profile', 1, `update profiles set name='x' where id='${U(2)}'`);
+  await allow('student sees no other students', 1, `select role,id from profiles`, r => r.rows.length === 5);
+  await allow('staff see everyone', 3, `select id from profiles`, r => r.rows.length === 7);
+
+  await deny('check in for a friend', 1, att('x1','live',2));
+  await deny('wrong code', 1, att('x2','live',1,{m:'qr',tok:`'123456'`}));
+  await deny('QR with no code', 1, att('x3','live',1,{m:'qr'}));
+  await deny('code from 2 minutes ago', 1, att('x4','live',1,{m:'qr',tok:await code(6)}));
+  await deny('event not open', 1, att('x5','closed',1));
+  await deny('deactivated student', 7, att('x6','live',7));
+  await deny('student claims manual', 1, att('x7','live',1,{m:'manual',st:'verified'}));
+  await allow('forged "verified" meeting becomes pending', 1, att('m1','meet',1,{m:'marked',st:'verified',rev:3}), r => r.rows[0].status === 'pending' && r.rows[0].reviewed_by === null);
+  await allow('QR check-in with a live code', 1, att('a1','live',1,{m:'qr',tok:await code()}), r => r.rows[0].status === 'recorded' && r.rows[0].check_in_token === null);
+  await deny('second event while checked in', 1, att('x8','live2',1));
+  await deny('second check-in to the same event', 1, att('x9','live',1));
+  await allow('tap from far away waits for a human', 2, att('a2','live',2,{loc:'{"lat":33.8,"lng":73.0}'}), r => r.rows[0].status === 'pending' && /Outside venue \(11\.1 km/.test(r.rows[0].flags[0]));
+  await allow('walk-in registration', 2, `insert into event_registrations values ('live','${U(2)}') on conflict do nothing`);
+  await deny('student verifies self', 2, `update attendance_records set status='verified' where id='a2'`);
+  await allow('leave keeps status and flags', 2, `update attendance_records set check_out_at=now(), status='verified', flags='{Left early}' where id='a2' returning *`, r => r.rows[0].status === 'pending' && r.rows[0].flags.length === 2);
+  await allow('leaving again keeps the first time', 2, `with o as (select check_out_at c from attendance_records where id='a2') update attendance_records a set check_out_at=now() + interval '30 seconds' from o where id='a2' returning a.check_out_at = o.c same`, r => r.rows[0].same);
+  await deny('student deletes record', 2, `delete from attendance_records where id='a2'`);
+  await deny('society account verifies', 5, `update attendance_records set status='verified' where id='a2'`);
+  await deny('wrong faculty verifies', 4, `update attendance_records set status='verified' where id='a2'`);
+  await allow('focal person verifies, signed with own id', 3, `update attendance_records set status='verified', reviewed_by='${U(6)}' where id='a2' returning *`, r => r.rows[0].status === 'verified' && r.rows[0].reviewed_by === U(3));
+  await allow('offline check-in is kept but flagged', 2, att('a3','live2',2,{ago:'20 minutes'}), r => r.rows[0].status === 'pending' && /late/.test(r.rows[0].flags[0]));
+  await allow('focal person adds by hand', 3, att('a4','closed',2,{m:'manual',st:'verified'}), r => r.rows[0].status === 'verified');
+  await allow('student sees only own records', 1, `select * from attendance_records`, r => r.rows.length === 2);
+
+  await allow('last seat', 1, `insert into event_registrations values ('closed','${U(1)}')`);
+  await allow('attendee over capacity is fine', 2, `insert into event_registrations values ('closed','${U(2)}')`);
+  await deny('full event', 5, `insert into event_registrations values ('closed','${U(5)}')`);
+  await deny('register a friend', 1, `insert into event_registrations values ('live2','${U(2)}')`);
+  await deny('approve own membership', 1, `insert into society_members values ('s1','${U(1)}','member')`);
+  await allow('ask to join', 1, `insert into society_members values ('s1','${U(1)}','pending')`);
+  await deny('promote own membership', 1, `update society_members set status='member' where user_id='${U(1)}'`);
+  await allow('society approves', 5, `update society_members set status='member' where user_id='${U(1)}'`);
+  await deny('student edits event', 1, `update events set title='x' where id='live'`);
+  await deny('other society edits event', 4, `update events set title='x' where id='live'`);
+  await allow('society opens check-in', 5, `update events set check_in_open=true where id='closed'`);
+  await allow('society creates event (upsert)', 5, `insert into events values ('new','s1','t','d','seminar','checkInOut','v',1,1,100,now(),now()+interval '1 hour',null,false,'mysecret',0,'published',null) on conflict (id) do update set title=excluded.title, secret=excluded.secret returning *`, r => r.rows[0].secret === '');
+  await allow('its secret is kept', 5, `select secret from event_secrets where event_id='new'`, r => r.rows[0]?.secret === 'mysecret');
+  await deny('society hands event to another', 5, `update events set society_id='s2' where id='new'`);
+  await deny('society changes its focal person', 5, `update societies set focal_faculty_id='${U(5)}' where id='s1'`);
+  await allow('society edits its description', 5, `update societies set description='x' where id='s1'`);
+  await deny('rate without attending', 1, `insert into event_feedback values ('f1','new','${U(1)}',5,'')`);
+  await allow('rate after attending', 1, `insert into event_feedback values ('f2','live','${U(1)}',5,'')`);
+  await deny('rating of 99', 2, `insert into event_feedback values ('f3','live','${U(2)}',99,'')`);
+  await deny('student sends notice to others', 1, `insert into notifications (id,user_id,title) values ('n1','${U(2)}','spam')`);
+  await allow('staff notify students', 3, `insert into notifications (id,user_id,title) values ('n2','${U(2)}','ok')`);
+  await allow('cannot read other notices', 1, `select * from notifications`, r => r.rows.length === 0);
+  await deny('campus notice by society', 5, `insert into announcements (id,title,body) values ('an1','t','b')`);
+  await allow('own society notice', 5, `insert into announcements (id,society_id,title,body) values ('an2','s1','t','b')`);
+  await deny('self-approved proposal', 1, `insert into society_requests (id,name,mission,activities,submitted_by,status) values ('r1','n','m','a','${U(1)}','approved')`);
+  await allow('proposal', 1, `insert into society_requests (id,name,mission,activities,submitted_by,status) values ('r2','n','m','a','${U(1)}','pending')`);
+  await deny('resolve another lost item', 2, `update lost_items set status='resolved'`);
+  await deny('forge audit entry', 1, `insert into audit_entries (actor_id,action) values ('${U(6)}','x')`);
+  await allow('own audit entry', 1, `insert into audit_entries (actor_id,action) values ('${U(1)}','x')`);
+  await deny('admin wipes audit', 6, `delete from audit_entries`);
+  await allow('admin edits role', 6, `update profiles set role='faculty', society_id='s2' where id='${U(2)}'`);
+  await allow('admin fixes a record', 6, `update attendance_records set note='x' where id='a1'`);
+  await allow('admin deletes event', 6, `delete from events where id='new'`);
+  await allow('secret goes with it', 0, `select * from event_secrets where event_id='new'`, r => r.rows.length === 0);
+
+  // ---- guardian keys: s1 has both posts filled (3 and 5), s3 is empty
+  await db.exec(await get('04_guardian_keys.sql')); await db.exec(await get('04_guardian_keys.sql')); say(true, 'key script runs twice');
+  await db.exec(`insert into societies (id,name,short_name) values ('s3','Three','THR');
+    insert into auth.users values ('${U(8)}','8@au.edu.pk'), ('${U(9)}','9@au.edu.pk');
+    insert into profiles (id,name,email,role) values ('${U(8)}','Newbie','8@au.edu.pk','student'), ('${U(9)}','Late','9@au.edu.pk','student')`);
+  const key = async (n, soc, kind) => (await as(n, `select guardian_key('${soc}','${kind}') k`)).rows[0].k;
+  const claim = c => `select claim_guardian_key('${c}') k`, done = r => r.rows[0].k !== null;
+  const refuse = async (name, n, sql) => { try { await as(n, sql); say(false, name, 'went through'); } catch (e) { say(true, name, e.message); } };
+  await allow('taken post shows its holder', 5, `select guardian_key('s1','faculty') k`, r => r.rows[0].k.holder === 'Focal' && !r.rows[0].k.code);
+  await refuse('student asks for a key', 1, `select guardian_key('s3','faculty')`);
+  await refuse('society asks for another society', 5, `select guardian_key('s3','faculty')`);
+  await refuse('society asks for a society-account key', 5, `select guardian_key('s1','society')`);
+  await refuse('focal person asks for a key', 3, `select guardian_key('s1','faculty')`);
+  await refuse('signed out asks for a key', 0, `select guardian_key('s3','faculty')`);
+  await refuse('keys cannot be read directly', 6, `select * from loopair_private.guardian_keys`);
+  await refuse('admin kind does not exist', 6, `select guardian_key('s3','admin')`);
+  const socKey = await key(6, 's3', 'society'); say(/^[A-HJKMNP-Z2-9]{8}$/.test(socKey.code), 'admin gets a society key');
+  say((await key(6, 's3', 'society')).code === socKey.code, 'same key all day');
+  say(Math.abs(new Date(socKey.expires_at) - Date.now() - 864e5) < 6e4, 'valid for 24 hours');
+  await db.exec('set role anon');
+  try { const r = await db.query(`select check_guardian_key($1) k`, [socKey.code.toLowerCase()]); say(r.rows[0].k?.society === 'Three', 'signed out: can check a key before sign-up');
+    try { await db.query(`select claim_guardian_key('x')`); say(false, 'signed out: cannot use one'); } catch (e) { say(true, 'signed out: cannot use one', e.message); }
+  } catch (e) { say(false, 'signed out: can check a key before sign-up', e.message); }
+  await db.exec('reset role');
+  await allow('check names the society', 1, `select check_guardian_key(' ${socKey.code.slice(0,4)}-${socKey.code.slice(4)}') k`, r => r.rows[0].k.society === 'Three' && r.rows[0].k.kind === 'society');
+  await refuse('wrong key', 8, claim('AAAAAAAA'));
+  await refuse('student with attendance uses it', 1, claim(socKey.code));
+  await refuse('deactivated account uses it', 7, claim(socKey.code));
+  await refuse('signed out uses it', 0, claim(socKey.code));
+  await allow('new society account joins', 8, claim(socKey.code), done);
+  await allow('it has the role and the society', 8, `select p.role, p.society_id, s.account_user_id::text a from profiles p join societies s on s.id='s3' where p.id='${U(8)}'`, r => r.rows[0].role === 'society' && r.rows[0].society_id === 's3' && r.rows[0].a === U(8));
+  await refuse('same key again', 9, claim(socKey.code));
+  await deny('claiming leaves no open door', 8, `update profiles set role='admin' where id='${U(8)}'`);
+  const fac = await key(8, 's3', 'faculty'); say(!!fac.code, 'the new society sees its focal person key');
+  await db.exec(`update loopair_private.guardian_keys set expires_at = now() - interval '1 second'`);
+  await refuse('expired key', 9, claim(fac.code));
+  const fac2 = await key(8, 's3', 'faculty'); say(fac2.code !== fac.code, 'a new key after 24 hours');
+  await allow('focal person joins', 9, claim(fac2.code), done);
+  await allow('focal person is linked', 9, `select focal_faculty_id::text f from societies where id='s3'`, r => r.rows[0].f === U(9));
+  await allow('admins were told', 6, `select * from notifications where title in ('New focal person','New society account')`, r => r.rows.length === 2);
+  await allow('it is in the audit log', 6, `select * from audit_entries where action like '%guardian key%'`, r => r.rows.length === 2);
+  await allow('admin frees the post', 6, `update profiles set society_id = null where id='${U(9)}'; `);
+  await allow('admin clears the society', 6, `update societies set focal_faculty_id = null where id='s3'`);
+  say(!!(await key(8, 's3', 'faculty')).code, 'and the key comes back');
+  const fac3 = await key(8, 's3', 'faculty'), soc4 = await key(6, 's2', 'society');
+  await refuse('unlinked focal person uses a society key', 9, claim(soc4.code));
+  await allow('unlinked focal person takes a post again', 9, claim(fac3.code), done);
+  await refuse('linked focal person uses a key', 9, claim(soc4.code));
+
+  // ---- accounts made by the administrator (05)
+  await db.exec(`create schema if not exists extensions;
+    alter table auth.users add column instance_id uuid, add column aud text, add column role text,
+      add column encrypted_password text, add column email_confirmed_at timestamptz, add column raw_app_meta_data jsonb,
+      add column raw_user_meta_data jsonb, add column created_at timestamptz, add column updated_at timestamptz,
+      add column confirmation_token varchar(255), add column recovery_token varchar(255),
+      add column email_change_token_new varchar(255), add column email_change varchar(255);
+    create table auth.identities (id uuid primary key, user_id uuid references auth.users on delete cascade, provider_id text,
+      identity_data jsonb, provider text, last_sign_in_at timestamptz, created_at timestamptz, updated_at timestamptz);
+    -- like the live sign-up trigger: every new auth user gets a student profile
+    create function public.on_new_user() returns trigger language plpgsql security definer as $t$ begin
+      insert into public.profiles (id, name, email, role) values (new.id, coalesce(new.raw_user_meta_data->>'name','x'), new.email, 'student');
+      return new; end $t$;
+    create trigger on_auth_user_created after insert on auth.users for each row execute function public.on_new_user();`);
+  await db.exec(await get('05_accounts.sql')); await db.exec(await get('05_accounts.sql')); say(true, 'accounts script runs twice');
+  const mk = (n, email, pw, role, soc) => as(n, `select admin_create_account('${email}','${pw}','New ${role}','${role}',null,'',${soc ? `'${soc}'` : 'null'}) k`);
+  const refuse2 = async (name, n, sql) => { try { await as(n, sql); say(false, name, 'went through'); } catch (e) { say(true, name, e.message); } };
+  await refuse2('student makes an account', 1, `select admin_create_account('x@au.edu.pk','Secret123','X','admin')`);
+  await refuse2('society makes an account', 5, `select admin_create_account('x@au.edu.pk','Secret123','X','society',null,'','s1')`);
+  await refuse2('weak password', 6, `select admin_create_account('x@au.edu.pk','short','Xavier','society',null,'','s1')`);
+  await refuse2('society that does not exist', 6, `select admin_create_account('x@au.edu.pk','Secret123','Xavier','society',null,'','nope')`);
+  const made = (await mk(6, 'Robotics.Society@au.edu.pk', 'Secret123', 'society', 's2')).rows[0].k.id;
+  say(!!made, 'admin makes a society account');
+  await allow('it can sign in with that password', 0, `select 1 from auth.users where id='${made}' and encrypted_password = extensions.crypt('Secret123', encrypted_password) and email_confirmed_at is not null and email='robotics.society@au.edu.pk'`, r => r.rows.length === 1);
+  await allow('no empty token columns that break sign-in', 0, `select 1 from auth.users where id='${made}' and confirmation_token = '' and recovery_token = '' and email_change = '' and email_change_token_new = ''`, r => r.rows.length === 1);
+  await allow('it has an email identity', 0, `select 1 from auth.identities where user_id='${made}' and provider='email' and identity_data->>'email'='robotics.society@au.edu.pk'`, r => r.rows.length === 1);
+  await allow('profile is the society account, not a student', 0, `select role, society_id from profiles where id='${made}'`, r => r.rows[0].role === 'society' && r.rows[0].society_id === 's2');
+  await refuse2('same email twice', 6, `select admin_create_account('robotics.society@au.edu.pk','Secret123','Y','society',null,'','s2')`);
+  await allow('admin resets its password', 6, `select admin_update_account('${made}','robotics.society@au.edu.pk','Robotics','society',null,'','s2',true,'NewPass99') k`, r => true);
+  await allow('the new password works, the old does not', 0, `select encrypted_password = extensions.crypt('NewPass99', encrypted_password) a, encrypted_password = extensions.crypt('Secret123', encrypted_password) b from auth.users where id='${made}'`, r => r.rows[0].a && !r.rows[0].b);
+  await refuse2('student resets a password', 1, `select admin_update_account('${made}','robotics.society@au.edu.pk','R','admin',null,'','s2',true,'Hacked999')`);
+  await refuse2('admin removes own admin access', 6, `select admin_update_account('${U(6)}','6@au.edu.pk','Admin','student')`);
+  await allow('focal person account', 6, `select admin_create_account('dr.new@au.edu.pk','Secret123','Dr New','faculty',null,'CS','s2') k`, r => !!r.rows[0].k.id);
+  await db.exec(`update societies set account_user_id='${made}' where id='s2'`);
+  await allow('admin deletes it', 6, `select admin_delete_account('${made}') k`, r => true);
+  await allow('profile, login and link are gone', 0, `select (select count(*) from auth.users where id='${made}') + (select count(*) from profiles where id='${made}') + (select count(*) from societies where account_user_id='${made}') n`, r => Number(r.rows[0].n) === 0);
+  await refuse2('admin deletes self', 6, `select admin_delete_account('${U(6)}')`);
+  // ---- ads, event updates, members-only meetings (06)
+  // the sign-up trigger gives every new login a student profile
+  await db.exec(`insert into auth.users (id,email) values ('${U('a')}','a@au.edu.pk')`);
+  await db.exec(await get('06_ads_and_rules.sql')); await db.exec(await get('06_ads_and_rules.sql')); say(true, 'ads script runs twice');
+  const ad = (id, o = {}) => `insert into ads (id,title,link,audience,start_at,end_at,paused) values ('${id}','Fair','${o.link ?? ''}','${o.aud ?? 'everyone'}',now() + interval '${o.s ?? '-1 hour'}',now() + interval '${o.e ?? '1 day'}',${o.p ?? false}) returning *`;
+  await deny('student posts an ad', 1, ad('x1'));
+  await deny('society posts an ad', 5, ad('x2'));
+  await allow('admin posts an ad', 6, ad('a1'));
+  await allow('admin posts a staff-only ad', 6, ad('a2', {aud: 'staff'}));
+  await allow('admin posts a paused ad', 6, ad('a3', {p: true}));
+  await allow('admin posts an ad that has ended', 6, ad('a4', {s: '-3 days', e: '-1 day'}));
+  await refuse2('ad with an http link', 6, ad('a5', {link: 'http://x.com'}));
+  await refuse2('ad that ends before it starts', 6, ad('a6', {s: '1 day', e: '1 hour'}));
+  await refuse2('ad for two years', 6, ad('a7', {s: '0 days', e: '800 days'}));
+  await allow('student sees only the running ad for everyone', 'a', `select id from ads order by id`, r => r.rows.map(x => x.id).join() === 'a1');
+  await allow('society account also sees the staff ad', 5, `select id from ads order by id`, r => r.rows.map(x => x.id).join() === 'a1,a2');
+  await allow('admin sees every ad', 6, `select id from ads`, r => r.rows.length === 4);
+  await deny('student edits an ad', 'a', `update ads set title='x' where id='a1'`);
+  await deny('student deletes an ad', 'a', `delete from ads where id='a1'`);
+  await allow('admin ends an ad', 6, `update ads set end_at = now() where id='a1'`);
+  await allow('ended ad disappears for students', 'a', `select id from ads`, r => r.rows.length === 0);
+  await allow('society posts an update about its event', 5, `insert into announcements (id,society_id,event_id,title,body) values ('n1','s1','live','Room change','Now in Hall B') returning *`);
+  await deny('non-member marks a meeting', 'a', att('m2','meet','a',{m:'marked'}));
+  await deny('non-member registers for a meeting', 'a', `insert into event_registrations values ('meet','${U('a')}')`);
+  await db.exec(`update societies set account_user_id='${U(5)}' where id='s1'`);
+  await allow('student asks to join', 'a', `insert into society_members values ('s1','${U('a')}','pending')`);
+  await allow('the society account is told', 5, `select * from notifications where user_id='${U(5)}' and title='New join request' and body like 'x wants to join ONE%'`, r => r.rows.length === 1);
+  await deny('student makes themself a member', 'a', `update society_members set status='member' where user_id='${U('a')}'`);
+  await deny('focal person accepts', 3, `update society_members set status='member' where user_id='${U('a')}'`);
+  await deny('pending member marks a meeting', 'a', att('m2','meet','a',{m:'marked'}));
+  await allow('society account accepts', 5, `update society_members set status='member' where user_id='${U('a')}'`);
+  await allow('member marks a meeting', 'a', att('m2','meet','a',{m:'marked'}), r => r.rows[0].status === 'pending');
+  await allow('seminars stay open to everyone', 'a', `insert into event_registrations values ('live2','${U('a')}') on conflict do nothing`, r => true);
+
+  // ---- the official society list (07)
+  await db.exec(`insert into societies (id,name,short_name,account_user_id) values
+      ('s_seerah','Seerah & Islamic Society','SIS','${U(5)}'), ('s_im','AU Islamic Society (Main Campus)','Islamic Main',null),
+      ('s_aucis','Air University Computing & Innovation Society','AUCIS',null), ('s_g','Google Developer Groups on Campus','GDGoC AU',null);
+    insert into events select 'ev_sis', 's_seerah', 'Seerah talk', 'd', 'seminar', 'checkInOut', 'Hall', 33.7, 73.0, 150, now() + interval '1 day', now() + interval '2 days', null, false, '', 0, 'published', null;
+    insert into society_members values ('s_seerah','${U(4)}','member'), ('s_im','${U(4)}','pending');
+    insert into announcements (id,society_id,title,body) values ('n_sis','s_seerah','Hello','World');`);
+  await db.exec(await get('07_official_societies.sql')); await db.exec(await get('07_official_societies.sql')); say(true, 'society list script runs twice');
+  await allow('the extra society is gone', 0, `select * from societies where id='s_seerah'`, r => r.rows.length === 0);
+  await allow('its event moved to the official one', 0, `select society_id from events where id='ev_sis'`, r => r.rows[0].society_id === 's_im');
+  await allow('its notice moved', 0, `select society_id from announcements where id='n_sis'`, r => r.rows[0].society_id === 's_im');
+  await allow('its member moved, keeping one row', 0, `select status from society_members where society_id='s_im' and user_id='${U(4)}'`, r => r.rows.length === 1);
+  await allow('its account took the empty post', 0, `select account_user_id::text a from societies where id='s_im'`, r => r.rows[0].a === U(5));
+  await allow('official names for AUCIS and GDSC', 0, `select string_agg(short_name || ':' || name, ',' order by id) n from societies where id in ('s_aucis','s_g')`, r => r.rows[0].n === 'AUCIS:AUCIS (Computing and Innovation Society),GDSC:AU Chapter - Google Developer Students Club');
+
+  const rep = (await db.query((await get('01_report.sql')).replace(/;\s*$/, ''))).rows;
+  say(rep.length > 40 && rep.some(r => r.verdict.startsWith('FIX')) && rep[0].verdict.startsWith('FIX'), 'report runs, problems first', rep.length + ' rows');
+  await db.exec((await get('03_make_admin.sql')).replace('PUT-YOUR-EMAIL-HERE', '1@au.edu.pk').split('select name')[0]);
+  await allow('make_admin works', 0, `select role from profiles where id='${U(1)}'`, r => r.rows[0].role === 'admin');
+} catch (e) { bad++; out.push('CRASH ' + e.message + ' ' + (e.where || '')); }
+out.push(`${bad ? bad + ' FAILED' : 'ALL PASSED'} (${out.filter(x => x.startsWith('PASS')).length} passed)`);
+document.getElementById('o').textContent = out.join('\n'); document.title = 'done';
+</script>

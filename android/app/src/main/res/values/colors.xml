@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="ic_launcher_background">#FFFFFF</color>
+    <!-- Launch screen: white by day, the app's dark canvas in dark mode (values-night). -->
+    <color name="launch_bg">#FFFFFF</color>
+</resources>
